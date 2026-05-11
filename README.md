@@ -12,30 +12,33 @@ A personal knowledge management system powered by **NVIDIA Llama 3.1**, **Telegr
 
 ## Quick Start
 
-### 1. Installation
+### 1. Clone
 ```bash
-git clone https://github.com/YOUR_USERNAME/Brain.git
-cd Brain
+git clone https://github.com/YOUR_USERNAME/second-brain-template.git my-brain
+cd my-brain
 ```
 
-### 2. Setup Secrets
-1. Copy the example env file:
-   ```bash
-   cp .env.example .env
-   ```
-2. Open `.env` and fill in your keys:
-   - `NVIDIA_API_KEY`: Get from [NVIDIA NIM](https://build.nvidia.com)
-   - `TELEGRAM_BOT_TOKEN`: From @BotFather on Telegram
-   - `TELEGRAM_CHAT_ID`: Your personal ID
-   - `STRAVA_CLIENT_ID` & `SECRET`: From Strava API settings
+### 2. Run Setup
+The setup script asks you a few questions and generates your personalized wiki + `.env` in one shot:
+```bash
+node scripts/setup.js
+```
 
-### 3. Install Dependencies (if any)
-Currently runs on native Node.js modules (`fs`, `path`, `child_process`), so **no `npm install` needed!**
+It will ask for:
+- Your name and current role
+- Active projects, goals, and interests (generates a wiki page for each)
+- Which integrations you want (Telegram, Strava, NVIDIA) and prompts for those keys
+
+No `npm install` needed — runs on native Node.js modules.
+
+### 3. Open in Obsidian
+Point Obsidian at this folder as a vault to get wikilinks, graph view, and search.
 
 ### 4. Run Commands
-- **Daily Summary**: `node scripts/daily-tasks.js`
-- **Weekly Summary + Triage**: `node scripts/weekly-summary.js`
-- **Manual Import**: `node scripts/daily-import.js`
+- **Import Telegram messages**: `node scripts/daily-import.js`
+- **Sync Strava activity**: `node scripts/import-strava.js`
+- **Weekly summary**: `node scripts/weekly-summary.js`
+- **AI triage inbox**: `node scripts/triage-agent.js`
 
 ## Automation (macOS)
 Use `launchd` to run the Telegram import automatically. Create a plist at `~/Library/LaunchAgents/com.yourbrain.import.plist` pointing to `scripts/run-import.sh`, then load it with `launchctl load`.
