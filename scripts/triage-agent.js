@@ -82,7 +82,7 @@ Categories:
 - 'tasks': Actionable to-dos (buy, call, email, finish).
 - 'learning': Facts, study, research.
 - 'ideas': Raw concepts, "what if".
-- 'projects': Items related to long-term goals (pesticide, lab).
+- 'projects': Items related to long-term goals.
 - 'health': Fitness, diet, feelings.
 - 'people': Notes about specific people.
 - 'resources': Reference material, protocols.

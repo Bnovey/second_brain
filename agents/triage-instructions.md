@@ -33,7 +33,7 @@ Move items from `[[inbox]]` to their permanent homes in `tasks/`, `projects/`, `
 
 For each item in the inbox:
 1.  **Analyze:** What is the core intent? (Task, Idea, Reference, Event?)
-2.  **Match:** Does it mention a specific project (e.g., "pesticide", "neuroscience", "lab")?
+2.  **Match:** Does it mention a specific project by name?
     *   If yes → Route to that project file.
     *   If no → Check generic categories (Health, Finance, Ideas).
 3.  **Format:** Ensure the output matches the target file's existing structure (e.g., use `- [ ]` for tasks, `-` for notes).

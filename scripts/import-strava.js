@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 const fs = require('fs');
 const path = require('path');
-// --- YOUR CREDENTIALS ---
-const CLIENT_ID = "238890";
-const CLIENT_SECRET = "b4ce7797cd28efa74dd350e87e209225e4844785";
-const AUTH_CODE = "4e65daa51710cbbeecd093e80c361b13395fedb9";
+const CLIENT_ID = process.env.STRAVA_CLIENT_ID || '';
+const CLIENT_SECRET = process.env.STRAVA_CLIENT_SECRET || '';
+const AUTH_CODE = process.env.STRAVA_AUTH_CODE || '';
 const SCRIPT_DIR = path.join(__dirname, '..');
 const LOG_PATH = path.join(SCRIPT_DIR, 'wiki', 'log.md');
 const TOKEN_FILE = path.join(SCRIPT_DIR, '.strava_token');
