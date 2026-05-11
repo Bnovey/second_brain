@@ -212,7 +212,7 @@ function writePlist(rootDir) {
     <string>${scriptPath}</string>
   </array>
   <key>StartInterval</key>
-  <integer>3600</integer>
+  <integer>1800</integer>
   <key>RunAtLoad</key>
   <true/>
   <key>StandardOutPath</key>
