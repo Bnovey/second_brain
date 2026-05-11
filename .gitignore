@@ -1,0 +1,26 @@
+# --- SECRETS & CREDENTIALS (NEVER COMMIT THESE) ---
+.env
+.env.local
+*.key
+*.secret
+.strava_token
+.telegram_token
+credentials.json
+secrets.json
+
+# --- LOCAL LOGS & TEMP FILES ---
+/tmp/
+*.log
+import-log.txt
+.DS_Store
+Thumbs.db
+
+# --- RUNTIME STATE ---
+.telegram_offset
+
+# --- NODE MODULES (If you add package.json later) ---
+node_modules/
+
+# --- SPECIFIC TO YOUR SETUP ---
+# If you ever create local config files that hold keys
+config.local.js
