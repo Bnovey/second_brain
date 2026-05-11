@@ -198,6 +198,32 @@ Seeded the wiki for ${name}. Created pages for projects, goals, and interests.
 `;
 }
 
+function writePlist(rootDir) {
+  const scriptPath = path.join(rootDir, 'scripts', 'run-import.sh');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.secondbrain.import</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>${scriptPath}</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>3600</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>${rootDir}/import-log.txt</string>
+  <key>StandardErrorPath</key>
+  <string>${rootDir}/import-log.txt</string>
+</dict>
+</plist>
+`;
+}
+
 function writeEnv(telegram, strava, nvidia) {
   const lines = ['# Your secrets — DO NOT COMMIT THIS FILE', ''];
   if (nvidia) {
@@ -264,6 +290,16 @@ async function main() {
     nvidia = await ask('  API Key: ');
   }
 
+  // Shell aliases
+  console.log('\n--- Shell Shortcuts ---');
+  const addAliases = (await ask('Add "today" and "week" terminal shortcuts? (y/n): ')).toLowerCase() === 'y';
+
+  // Auto-import via launchd (macOS only)
+  let setupLaunchd = false;
+  if (useTelegram && process.platform === 'darwin') {
+    setupLaunchd = (await ask('Auto-import Telegram every hour via launchd? (y/n): ')).toLowerCase() === 'y';
+  }
+
   rl.close();
 
   // Write files
@@ -288,12 +324,58 @@ async function main() {
     write('.env', writeEnv(telegram, strava, nvidia));
   }
 
+  // Shell aliases
+  if (addAliases) {
+    console.log('\n✍️  Adding shell shortcuts...\n');
+    const shell = process.env.SHELL || '';
+    const rcFile = shell.includes('zsh')
+      ? path.join(process.env.HOME, '.zshrc')
+      : path.join(process.env.HOME, '.bashrc');
+
+    const aliasBlock = [
+      '',
+      '# Second Brain shortcuts',
+      `alias today='node ${path.join(ROOT, 'scripts', 'daily-tasks.js')}'`,
+      `alias week='node ${path.join(ROOT, 'scripts', 'weekly-summary.js')}'`,
+    ].join('\n');
+
+    const existing = fs.existsSync(rcFile) ? fs.readFileSync(rcFile, 'utf8') : '';
+    if (existing.includes('Second Brain shortcuts')) {
+      console.log(`  ⚠  Shortcuts already present in ${rcFile}, skipping.`);
+    } else {
+      fs.appendFileSync(rcFile, aliasBlock + '\n');
+      console.log(`  ✓ Added aliases to ${rcFile}`);
+      console.log(`  ✓ Run: source ${rcFile}  (or open a new terminal)`);
+    }
+  }
+
+  // launchd auto-import
+  if (setupLaunchd) {
+    console.log('\n✍️  Setting up launchd auto-import...\n');
+    const { execSync } = require('child_process');
+    const plistDir = path.join(process.env.HOME, 'Library', 'LaunchAgents');
+    const plistPath = path.join(plistDir, 'com.secondbrain.import.plist');
+    fs.mkdirSync(plistDir, { recursive: true });
+    fs.writeFileSync(plistPath, writePlist(ROOT));
+    console.log(`  ✓ Wrote ${plistPath}`);
+    try {
+      // Unload first in case it was previously loaded
+      execSync(`launchctl unload "${plistPath}" 2>/dev/null; launchctl load "${plistPath}"`);
+      console.log('  ✓ Loaded — Telegram will be imported automatically every hour');
+    } catch {
+      console.log(`  ⚠  Could not load automatically. Run manually:\n     launchctl load "${plistPath}"`);
+    }
+  }
+
   console.log('\n✅ Done! Your wiki is ready.\n');
   console.log('Next steps:');
   console.log('  • Open this folder in Obsidian for the best experience');
-  if (useTelegram) console.log('  • Run: node scripts/daily-import.js  (imports Telegram messages)');
-  if (useStrava)   console.log('  • Run: node scripts/import-strava.js  (syncs Strava activity)');
-  console.log('  • Run: node scripts/weekly-summary.js  (generates weekly review)');
+  if (addAliases) {
+    console.log('  • Type "today" in a new terminal to run your daily summary');
+    console.log('  • Type "week" in a new terminal to generate your weekly review');
+  }
+  if (useTelegram && !setupLaunchd) console.log('  • Run: node scripts/daily-import.js  (imports Telegram messages)');
+  if (useStrava)                     console.log('  • Run: node scripts/import-strava.js  (syncs Strava activity)');
   console.log('');
 }
 
