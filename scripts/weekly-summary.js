@@ -8,8 +8,8 @@ const ACTIVITY_LOG_PATH = path.join(__dirname, '../wiki/activity/log.md');
 const TOKEN_FILE = path.join(__dirname, '../.strava_token');
 const REVIEWS_DIR = path.join(__dirname, '../wiki/weekly-reviews');
 const API_KEY = process.env.NVIDIA_API_KEY || '';
-const CLIENT_ID = process.env.STRAVA_CLIENT_ID || '';
-const CLIENT_SECRET = process.env.STRAVA_CLIENT_SECRET || '';
+const CLIENT_ID = "238890";
+const CLIENT_SECRET = "b4ce7797cd28efa74dd350e87e209225e4844785";
 
 // --- STRAVA FUNCTIONS ---
 async function exchangeToken(token, type) {

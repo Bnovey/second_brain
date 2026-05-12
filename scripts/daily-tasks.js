@@ -1,108 +1,160 @@
 #!/usr/bin/env node
 /**
- * Daily Tasks Agent (NVIDIA NIM Version)
+ * Daily Tasks Agent (v3.0 - Global Scan)
  * 
- * 1. Reads TODAY'S entries from wiki/log.md
- * 2. Sends them to NVIDIA Llama 3.1.
- * 3. Prints a clean "To-Do" list for today.
+ * 1. Runs Triage Agent first.
+ * 2. Scans ALL active folders (tasks, ideas, learning, projects) for today's items.
+ * 3. Shows pending carry-overs from previous days.
+ * 4. Displays a unified daily dashboard.
  */
 
 const fs = require('fs');
 const path = require('path');
+const { execSync } = require('child_process');
 
-const LOG_PATH = path.join(__dirname, '../wiki/log.md');
+const WIKI_DIR = path.join(__dirname, '../wiki');
 const API_KEY = process.env.NVIDIA_API_KEY || ''; 
 
-// 1. Get Today's Date String
-const today = new Date();
-const dateOptions = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
-const todayHeader = today.toLocaleDateString('en-US', dateOptions);
+// Folders to scan for daily items
+const SCAN_FOLDERS = ['tasks', 'ideas', 'learning', 'projects', 'health'];
 
-// 2. Read Log File
-if (!fs.existsSync(LOG_PATH)) {
-    console.log("❌ No log file found. Run your import first!");
-    process.exit(1);
+// 1. Run Triage First
+async function runTriage() {
+    console.log("🧠 Running Triage Agent...\n");
+    try {
+        const triageScript = path.join(__dirname, 'triage-agent.js');
+        execSync(`node "${triageScript}"`, { stdio: 'inherit' });
+    } catch (e) {
+        console.log("⚠️ Triage failed or skipped:", e.message);
+    }
+    console.log("\n---\n");
 }
 
-const content = fs.readFileSync(LOG_PATH, 'utf8');
+// 2. Scan All Folders for Today's Items
+// Matches headers written by triage-agent: "Monday, May 11, 2026"
+const DATE_HEADER_RE = /^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \w+ \d+, \d{4}$/;
 
-// 3. Extract TODAY's Section Only
-const regex = new RegExp(`## ${todayHeader}\\n\\n([\\s\\S]*?)(?=\\n## |$)`);
-const match = content.match(regex);
+const LOG_PATH = path.join(WIKI_DIR, 'log.md');
 
-let todaysRawLogs = "";
-if (match && match[1]) {
-    todaysRawLogs = match[1].trim();
-}
+function scanFolders() {
+    const todayStr = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+    const results = {
+        today: [],
+        carryOver: [],
+        backlog: [],
+        todayLog: []
+    };
 
-if (!todaysRawLogs) {
-    console.log(`🎉 No entries found for ${todayHeader}. You're clear!`);
-    process.exit(0);
-}
-
-// 4. Construct the Prompt
-const systemPrompt = `You are a helpful Second Brain assistant. 
-Your job is to read raw log entries from a user's day and extract a concise, actionable "To-Do" list.
-- Ignore passive notes (e.g., "read article", "idea: x").
-- Extract actionable tasks (e.g., "buy milk", "email professor", "run 5k").
-- If a task is already marked done (e.g., "ran 5k"), list it under "✅ Completed".
-- Group tasks by context if possible (e.g., Errands, Work, Health).
-- Be brief and use Markdown formatting.`;
-
-const userPrompt = `Here are my raw log entries for ${todayHeader}:
-${todaysRawLogs}
-
-Please output my daily summary.`;
-
-// 5. Call NVIDIA NIM API
-async function runAgent() {
-    console.log(`\n📅 Daily Plan for ${todayHeader}\n`);
-    
-    if (!API_KEY || API_KEY.includes('YOUR-KEY')) {
-        console.log("❌ No NVIDIA API key found or key is invalid.");
-        console.log("1. Get key at: https://build.nvidia.com/meta/llama-3.1-70b-instruct");
-        console.log("2. Run: export NVIDIA_API_KEY='nvapi-...'");
-        process.exit(1);
+    // Collect today's raw log entries
+    if (fs.existsSync(LOG_PATH)) {
+        const logLines = fs.readFileSync(LOG_PATH, 'utf8').split('\n');
+        let inTodayLog = false;
+        logLines.forEach(line => {
+            if (line.startsWith('## ')) {
+                inTodayLog = (line.replace('## ', '').trim() === todayStr);
+            } else if (inTodayLog && line.trim().startsWith('- [')) {
+                results.todayLog.push(line.trim());
+            }
+        });
     }
 
-    try {
-        console.log("🤖 Asking NVIDIA Llama 3.1 for your plan...");
-        
-        const response = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-            method: 'POST',
-            headers: { 
-                'Content-Type': 'application/json', 
-                'Authorization': `Bearer ${API_KEY}` 
-            },
-            body: JSON.stringify({ 
-                model: "meta/llama-3.1-70b-instruct",
-                messages: [
-                    { role: "system", content: systemPrompt },
-                    { role: "user", content: userPrompt }
-                ],
-                temperature: 0.2,
-                max_tokens: 1024
-            })
+    SCAN_FOLDERS.forEach(folder => {
+        const folderPath = path.join(WIKI_DIR, folder);
+        if (!fs.existsSync(folderPath)) return;
+
+        const files = fs.readdirSync(folderPath).filter(f => f.endsWith('.md'));
+
+        files.forEach(file => {
+            const filePath = path.join(folderPath, file);
+            const content = fs.readFileSync(filePath, 'utf8');
+            const lines = content.split('\n');
+            let currentDateHeader = null;
+            let currentTopicHeader = null;
+
+            lines.forEach(line => {
+                if (line.startsWith('## ')) {
+                    const header = line.replace('## ', '').trim();
+                    if (DATE_HEADER_RE.test(header)) {
+                        currentDateHeader = header;
+                        currentTopicHeader = null;
+                    } else {
+                        currentDateHeader = null;
+                        currentTopicHeader = header;
+                    }
+                }
+
+                if (line.trim().startsWith('- [ ]') && line.trim() !== '- [ ]') {
+                    if (currentDateHeader === todayStr) {
+                        results.today.push({ category: folder, text: line.trim(), file });
+                    } else if (currentDateHeader !== null) {
+                        results.carryOver.push({ category: folder, date: currentDateHeader, text: line.trim(), file });
+                    } else if (currentTopicHeader !== null) {
+                        results.backlog.push({ category: folder, section: currentTopicHeader, text: line.trim(), file });
+                    }
+                }
+            });
+        });
+    });
+
+    return results;
+}
+
+// 3. Display Dashboard
+function displayDashboard(data) {
+    const todayStr = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+    
+    console.log(`\n📅 Daily Dashboard for ${todayStr}\n`);
+    
+    // 1. Show Carry Overs (Urgent!)
+    if (data.carryOver.length > 0) {
+        console.log(`⚠️  CARRY OVER (${data.carryOver.length} pending from past):\n`);
+        // Group by category
+        const byCat = {};
+        data.carryOver.forEach(item => {
+            if (!byCat[item.category]) byCat[item.category] = [];
+            byCat[item.category].push(item);
         });
         
-        if (!response.ok) {
-            const errText = await response.text();
-            throw new Error(`API Error ${response.status}: ${errText}`);
-        }
+        Object.entries(byCat).forEach(([cat, items]) => {
+            console.log(`**${cat.toUpperCase()}**`);
+            items.forEach(i => console.log(`  ${i.text} _(from ${i.date})_`));
+        });
+        console.log("");
+    } else {
+        console.log("✅ No carry-over tasks. You're clear!\n");
+    }
 
-        const data = await response.json();
-        
-        if (!data.choices || data.choices.length === 0) {
-            throw new Error("No response from AI.");
-        }
+    // 2. Today's triage-sorted items
+    if (data.today.length > 0) {
+        console.log(`🆕 TODAY'S SORTED ITEMS (${data.today.length}):\n`);
+        const byCat = {};
+        data.today.forEach(item => {
+            if (!byCat[item.category]) byCat[item.category] = [];
+            byCat[item.category].push(item);
+        });
+        Object.entries(byCat).forEach(([cat, items]) => {
+            console.log(`**${cat.toUpperCase()}**`);
+            items.forEach(i => console.log(`  ${i.text}`));
+        });
+        console.log("");
+    }
 
-        console.log("\n" + data.choices[0].message.content);
-        
-    } catch (err) {
-        console.error("❌ Error:", err.message);
-        console.log("\nFallback: Here are your raw logs to review manually:");
-        console.log(todaysRawLogs);
+    // 4. Today's raw log
+    if (data.todayLog.length > 0) {
+        console.log(`📓 TODAY'S LOG:\n`);
+        data.todayLog.forEach(line => console.log(`  ${line}`));
+        console.log("");
+    }
+
+    if (data.carryOver.length === 0 && data.today.length === 0) {
+        console.log("🎉 Everything is organized and complete. Enjoy your day!");
     }
 }
 
-runAgent();
+// Main
+async function main() {
+    const data = scanFolders();
+    displayDashboard(data);
+}
+
+main();

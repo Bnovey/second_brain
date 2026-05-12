@@ -95,7 +95,15 @@ async function main() {
         saveLog(logContent);
         saveOffset(newOffset);
         console.log(`✅ Imported ${importCount} messages to log.md`);
-        console.log("💡 Run 'npm run weekly-summary' (or similar) to see your week.");
+
+        // Auto-triage so items are ready before you run `today`
+        console.log("\n🧠 Running triage...");
+        const { execSync } = require('child_process');
+        try {
+            execSync(`node "${path.join(__dirname, 'triage-agent.js')}"`, { stdio: 'inherit' });
+        } catch (e) {
+            console.log("⚠️ Triage failed:", e.message);
+        }
 
     } catch (err) {
         console.error("❌ Error:", err.message);

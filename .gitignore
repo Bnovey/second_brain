@@ -18,9 +18,23 @@ Thumbs.db
 # --- RUNTIME STATE ---
 .telegram_offset
 
-# --- NODE MODULES (If you add package.json later) ---
+# --- NODE MODULES (only present if you opt-in to npm deps) ---
 node_modules/
 
 # --- SPECIFIC TO YOUR SETUP ---
-# If you ever create local config files that hold keys
+# Local config files holding keys
 config.local.js
+
+# launchd plists embed API keys in EnvironmentVariables — never commit.
+# Only the *.plist.example templates are safe to commit.
+scripts/*.plist
+
+# --- OBSIDIAN STRAYS AT REPO ROOT ---
+# Obsidian creates these when no default folder is set for new notes/canvases.
+/Untitled*.md
+/Untitled*.canvas
+/*.canvas
+
+# --- BACKUP / EDITOR ARTIFACTS ---
+*.backup
+*~

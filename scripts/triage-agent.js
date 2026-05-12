@@ -1,20 +1,50 @@
 #!/usr/bin/env node
 /**
  * Triage Agent v3.0 (Natural Language Mode)
- * 
+ *
+ * Default (no CLI flags):
  * 1. Reads unprocessed items from wiki/log.md.
  * 2. Uses AI to detect intent (Pending vs. Completed) based on context/grammar.
  * 3. Moves items:
  *    - Pending tasks → tasks/main-tasks.md (- [ ])
  *    - Completed tasks → tasks/completed.md (- [x])
  *    - Others → respective folders.
+ *
+ * Notebook mode: node triage-agent.js --notebook /abs/path/to/wiki/notes/file.md
+ * — classifies the note, appends a wikilink line under wiki/{category}/, marks triaged in frontmatter.
  */
 
 const fs = require('fs');
 const path = require('path');
 
-const LOG_PATH = path.join(__dirname, '../wiki/log.md');
+const WIKI_ROOT = path.join(__dirname, '../wiki');
+const LOG_PATH = path.join(WIKI_ROOT, 'log.md');
+const NOTES_DIR = path.join(WIKI_ROOT, 'notes');
+const AGENTS_DIR = path.join(__dirname, '../agents');
+const INSTRUCTIONS_FILE = path.join(AGENTS_DIR, 'triage-instructions.md');
 const API_KEY = process.env.NVIDIA_API_KEY || '';
+
+// Built-in fallback prompt used only if agents/triage-instructions.md is
+// missing or unreadable. Keep this in sync with the markdown's HARD RULES.
+const FALLBACK_INSTRUCTIONS = `You are a Triage Agent for a Second Brain.
+Defaults: pick category from {tasks, learning, ideas, ignore} only.
+Overrides: if an item carries [forcedCategory=X], use X exactly.
+isCompleted is true only when the text describes a finished action.
+Output JSON array only: [{"id":0,"category":"tasks","isCompleted":false,"suggestedFile":"main-tasks"}]`;
+
+function loadTriageInstructions() {
+    if (!fs.existsSync(INSTRUCTIONS_FILE)) return FALLBACK_INSTRUCTIONS;
+    try {
+        const md = fs.readFileSync(INSTRUCTIONS_FILE, 'utf8');
+        // We send the markdown body wholesale (minus the opening title line)
+        // — the model handles tables and lists fine, and this keeps the file
+        // the single source of truth.
+        const body = md.replace(/^#\s+.*\n/, '').trim();
+        return body || FALLBACK_INSTRUCTIONS;
+    } catch (_) {
+        return FALLBACK_INSTRUCTIONS;
+    }
+}
 
 // Directories
 const DIRS = {
@@ -32,6 +62,114 @@ const DIRS = {
 Object.values(DIRS).forEach(dir => {
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 });
+
+// Categories the triage agent is allowed to pick on its own. Anything outside
+// this set must be opted into explicitly via an `@hint` token in the message.
+const DEFAULT_CATEGORIES = new Set(['tasks', 'learning', 'ideas', 'ignore']);
+
+// Map of `@hint` tokens (lowercased, singular or plural) to the canonical
+// category folder name. Anything here is also an allowed override category.
+const CATEGORY_HINTS = {
+    task: 'tasks', tasks: 'tasks', todo: 'tasks',
+    learn: 'learning', learning: 'learning', study: 'learning',
+    idea: 'ideas', ideas: 'ideas',
+    project: 'projects', projects: 'projects',
+    health: 'health', fitness: 'health',
+    person: 'people', people: 'people',
+    resource: 'resources', resources: 'resources', ref: 'resources',
+    company: 'companies', companies: 'companies', org: 'companies',
+};
+
+function extractCategoryHint(content) {
+    // Look for a leading or whitespace-prefixed `@word` token. We only honor
+    // the FIRST one to keep semantics obvious.
+    const m = content.match(/(?:^|\s)@([A-Za-z]+)\b/);
+    if (!m) return { hint: null, cleaned: content };
+    const hint = CATEGORY_HINTS[m[1].toLowerCase()];
+    if (!hint) return { hint: null, cleaned: content };
+    const cleaned = content
+        .replace(new RegExp(`(?:^|\\s)@${m[1]}\\b\\s*`), ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    return { hint, cleaned };
+}
+
+function stripModelFences(text) {
+    return text.replace(/```json|```/g, '').trim();
+}
+
+function parseModelJsonArray(jsonStr) {
+    const cleaned = stripModelFences(jsonStr);
+    const start = cleaned.indexOf('[');
+    const end = cleaned.lastIndexOf(']');
+    if (start !== -1 && end !== -1) {
+        try {
+            return JSON.parse(cleaned.slice(start, end + 1));
+        } catch (_) {}
+    }
+    const results = [];
+    for (const line of cleaned.split('\n')) {
+        const t = line.trim();
+        if (!t.startsWith('[')) continue;
+        try { results.push(...JSON.parse(t)); } catch (_) {}
+    }
+    if (results.length === 0) throw new Error('No valid JSON found in response');
+    return results;
+}
+
+async function callNvidia(systemPrompt, userPrompt) {
+    const response = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${API_KEY}` },
+        body: JSON.stringify({
+            model: 'meta/llama-3.1-70b-instruct',
+            messages: [
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: userPrompt },
+            ],
+            temperature: 0.2,
+            max_tokens: 1000,
+        }),
+    });
+    const data = await response.json();
+    if (data.error) throw new Error(data.error.message);
+    const raw = data.choices[0].message.content;
+    return parseModelJsonArray(raw);
+}
+
+function splitYamlFrontmatter(raw) {
+    const m = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
+    if (!m) return { front: null, body: raw };
+    return { front: m[1], body: m[2] };
+}
+
+// Append a bullet line to `filePath` under a `## <today>` date section. If the
+// file already contains that exact today-header, don't add a duplicate; just
+// append the bullet at the end (or under the existing section). This stops the
+// "## Monday May 11" duplicate-header pileup we saw in main-tasks.md.
+function appendDatedBullet(filePath, todayHeader, bulletLine) {
+    const existing = fs.readFileSync(filePath, 'utf8');
+    // If the file already has today's header anywhere, just append the bullet
+    // at the very end. Markdown is forgiving about a bullet after blank lines,
+    // and we get one clean section per day regardless of call order.
+    if (existing.includes(todayHeader)) {
+        const sep = existing.endsWith('\n') ? '' : '\n';
+        fs.appendFileSync(filePath, `${sep}${bulletLine}\n`);
+        return;
+    }
+    // No today-section yet — create one.
+    const sep = existing.endsWith('\n') ? '\n' : '\n\n';
+    fs.appendFileSync(filePath, `${sep}${todayHeader}\n\n${bulletLine}\n`);
+}
+
+function markNotebookTriaged(absPath, front, body, category) {
+    const updated = new Date().toISOString().split('T')[0];
+    let newFront = (front || '').trimEnd();
+    if (!/^\s*triaged:/m.test(newFront)) {
+        newFront += `\ntriaged: true\ntriage_category: ${category}\nupdated: ${updated}\n`;
+    }
+    fs.writeFileSync(absPath, `---\n${newFront}\n---\n${body}`);
+}
 
 // 1. Extract "Raw" items from log.md
 function getUnprocessedItems() {
@@ -52,12 +190,15 @@ function getUnprocessedItems() {
 
         // Extract content: "- [10:00 AM] Content here" -> "Content here"
         const match = trimmed.match(/-\s*\[.*?\]\s*(.*)/);
-        
+
         if (match && match[1] && match[1].trim() !== '') {
+            const raw = match[1].trim();
+            const { hint, cleaned } = extractCategoryHint(raw);
             unprocessed.push({
                 original: trimmed,
-                content: match[1].trim(),
-                lineIndex: lines.length - 50 + index
+                content: cleaned || raw,
+                categoryHint: hint, // null unless an `@keyword` opt-in was found
+                lineIndex: lines.length - 50 + index,
             });
         }
     });
@@ -68,61 +209,158 @@ function getUnprocessedItems() {
 async function analyzeAndCategorize(items) {
     if (items.length === 0) return [];
 
-    const itemListText = items.map((i, idx) => `${idx}: "${i.content}"`).join('\n');
+    // Each item is presented with its `forcedCategory` if the user attached an
+    // `@hint`. The model is told to *use* that category as-is. Otherwise it's
+    // restricted to tasks / learning / ignore.
+    const itemListText = items
+        .map((i, idx) => {
+            const forced = i.categoryHint
+                ? ` [forcedCategory=${i.categoryHint}]`
+                : '';
+            return `${idx}: "${i.content}"${forced}`;
+        })
+        .join('\n');
 
-    const systemPrompt = `You are a Triage Agent for a Second Brain. 
-Analyze these log entries and output JSON.
-
-Rules for Status (isCompleted):
-- If the text implies the action is FINISHED (e.g., "bought milk", "ran 5k", "finished report", "called mom"), set isCompleted: true.
-- If the text implies a FUTURE action or NEED (e.g., "buy milk", "need to run", "will call mom"), set isCompleted: false.
-- Default to FALSE if ambiguous.
-
-Categories:
-- 'tasks': Actionable to-dos (buy, call, email, finish).
-- 'learning': Facts, study, research.
-- 'ideas': Raw concepts, "what if".
-- 'projects': Items related to long-term goals.
-- 'health': Fitness, diet, feelings.
-- 'people': Notes about specific people.
-- 'resources': Reference material, protocols.
-- 'companies': Notes about organizations.
-- 'ignore': Chatter, greetings, nonsense.
-
-Output JSON ONLY.
-Format: [{"id": 0, "category": "tasks", "isCompleted": true, "suggestedFile": "main-tasks"}]`;
-
-    const userPrompt = `Analyze these:\n${itemListText}`;
+    const systemPrompt = loadTriageInstructions();
+    const userPrompt = `Analyze these log entries and respond with the JSON array described in the Output Format section. Use the index shown as the \`id\` for each item.\n\n${itemListText}`;
 
     try {
-        const response = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${API_KEY}` },
-            body: JSON.stringify({
-                model: "meta/llama-3.1-70b-instruct",
-                messages: [
-                    { role: "system", content: systemPrompt },
-                    { role: "user", content: userPrompt }
-                ],
-                temperature: 0.2,
-                max_tokens: 1000
-            })
+        const analyzed = await callNvidia(systemPrompt, userPrompt);
+
+        // Safety net: enforce the same rule deterministically in case the
+        // model wanders. Anything outside the allowed set gets collapsed to
+        // 'tasks' (the safest default — it just becomes another to-do).
+        return analyzed.map(a => {
+            const item = items[a.id];
+            const hint = item?.categoryHint || null;
+            if (hint) {
+                if (a.category !== hint) {
+                    console.log(`↳ override: forcing "${item.content}" to ${hint} (was ${a.category})`);
+                }
+                return { ...a, category: hint };
+            }
+            if (!DEFAULT_CATEGORIES.has(a.category)) {
+                console.log(`↳ guard: "${item?.content}" → tasks (model returned ${a.category} without @hint)`);
+                return { ...a, category: 'tasks', suggestedFile: 'main-tasks' };
+            }
+            return a;
         });
-        const data = await response.json();
-        if (data.error) throw new Error(data.error.message);
-        
-        let jsonStr = data.choices[0].message.content;
-        jsonStr = jsonStr.replace(/```json|```/g, '').trim();
-        
-        return JSON.parse(jsonStr);
     } catch (err) {
-        console.error("❌ Triage AI Error:", err.message);
+        console.error('❌ Triage AI Error:', err.message);
         return [];
     }
 }
 
+async function analyzeNotebookNote(title, bodyText) {
+    // Reuse the same instructions as log triage, but require a single-element
+    // array and an extra `excerpt` field. Notebook notes don't have @hints, so
+    // they always go through the Defaults path (tasks / learning / ideas /
+    // ignore) unless the BODY itself contains a recognized @token.
+    const sharedInstructions = loadTriageInstructions();
+    const systemPrompt = `${sharedInstructions}
+
+# Notebook-mode addendum
+
+You are triaging ONE notebook capture (not a list of log bullets). Output a JSON array with EXACTLY one object, adding an \`excerpt\` field:
+
+[{"id":0,"category":"tasks","isCompleted":false,"suggestedFile":"main-tasks","excerpt":"<= 100 chars, one line, no newlines"}]
+
+Notebook notes default to {tasks, learning, ideas, ignore} like log items. Use an override category only if an explicit @token is present in the body.`;
+
+    const userPrompt = `Title: ${title}\n\nBody:\n${bodyText.slice(0, 4000)}`;
+
+    try {
+        return await callNvidia(systemPrompt, userPrompt);
+    } catch (err) {
+        console.error('❌ Notebook triage AI Error:', err.message);
+        return [];
+    }
+}
+
+async function processNotebookFile(absPath) {
+    const resolved = path.resolve(absPath);
+    const notesRootResolved = path.resolve(NOTES_DIR);
+    const relFromNotes = path.relative(notesRootResolved, resolved);
+    if (!relFromNotes || relFromNotes.startsWith('..') || path.isAbsolute(relFromNotes)) {
+        console.error('Notebook triage: path must be under wiki/notes/');
+        return;
+    }
+    const norm = `notes/${relFromNotes.split(path.sep).join('/')}`.replace(/\/+/g, '/');
+
+    if (!API_KEY) {
+        console.log('❌ No NVIDIA API Key found.');
+        return;
+    }
+    if (!fs.existsSync(resolved)) return;
+
+    const raw = fs.readFileSync(resolved, 'utf8');
+    const { front, body } = splitYamlFrontmatter(raw);
+    if (front && /^\s*triaged:\s*true/im.test(front)) {
+        console.log('✨ Notebook already triaged.');
+        return;
+    }
+
+    const titleMatch = (front || '').match(/title:\s*"(.*)"/) || (front || '').match(/title:\s*'(.*)'/);
+    const title = titleMatch ? titleMatch[1] : path.basename(resolved, '.md');
+    const bodySnippet = body.trim().slice(0, 4000);
+
+    const analyzed = await analyzeNotebookNote(title, bodySnippet);
+    if (!analyzed || analyzed.length === 0) {
+        console.log('❌ Notebook triage: AI returned nothing.');
+        return;
+    }
+
+    const item = { ...analyzed[0] };
+    if (typeof item.id !== 'number') item.id = 0;
+
+    if (item.category === 'ignore') {
+        if (front != null) markNotebookTriaged(resolved, front, body, 'ignore');
+        console.log('✨ Notebook triaged as ignore.');
+        return;
+    }
+
+    const targetDir = DIRS[item.category];
+    if (!targetDir) {
+        console.log('❌ Notebook triage: bad category', item.category);
+        return;
+    }
+
+    let fileName = item.suggestedFile || 'misc';
+    if (item.category === 'tasks') {
+        fileName = item.isCompleted ? 'completed' : 'main-tasks';
+    } else {
+        fileName = fileName.replace(/\s+/g, '-').toLowerCase().replace(/[^a-z0-9-]/g, '');
+        if (!fileName) fileName = 'misc';
+    }
+
+    const filePath = path.join(targetDir, `${fileName}.md`);
+    if (!fs.existsSync(filePath)) {
+        const pageTitle = fileName.split('-').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+        fs.writeFileSync(filePath, `---\ntitle: "${pageTitle}"\ntags: [${item.category}]\ncreated: ${new Date().toISOString().split('T')[0]}\n---\n\n# ${pageTitle}\n\n`);
+    }
+
+    const checkbox = item.isCompleted ? '[x]' : '[ ]';
+    const statusTag = item.isCompleted ? ' _(Completed)_ ' : '';
+    const todayHeader = `## ${new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}`;
+    const link = norm.replace(/\.md$/, '');
+    const excerptRaw = item.excerpt || body.split('\n').find(l => l.trim()) || title;
+    const excerpt = String(excerptRaw).replace(/\s+/g, ' ').trim().slice(0, 120);
+    const entryLine = `[[${link}]] — ${excerpt}`;
+    const bullet = `- ${checkbox} [${new Date().toLocaleDateString()}] ${entryLine}${statusTag}`;
+
+    const fileContent = fs.readFileSync(filePath, 'utf8');
+    if (!fileContent.includes(entryLine)) {
+        appendDatedBullet(filePath, todayHeader, bullet);
+        console.log(`✅ Notebook linked → ${item.category}/${fileName}.md`);
+    } else {
+        console.log('✨ Notebook entry already in target file.');
+    }
+
+    if (front != null) markNotebookTriaged(resolved, front, body, item.category);
+}
+
 // 3. Move Items
-async function moveItems(analyzed) {
+async function moveItems(analyzed, items) {
     if (!fs.existsSync(LOG_PATH)) return;
     let content = fs.readFileSync(LOG_PATH, 'utf8');
     let changes = 0;
@@ -160,12 +398,16 @@ async function moveItems(analyzed) {
             fs.writeFileSync(filePath, `---\ntitle: "${title}"\ntags: [${item.category}]\ncreated: ${new Date().toISOString().split('T')[0]}\n---\n\n# ${title}\n\n`);
         }
 
-        // Format the entry
+        // Format the entry with Date Header
         const checkbox = item.isCompleted ? '[x]' : '[ ]';
         const statusTag = item.isCompleted ? ' _(Completed)_ ' : '';
-        const entry = `- ${checkbox} [${new Date().toLocaleDateString()}] ${originalItem.content}${statusTag}\n`;
-        
-        fs.appendFileSync(filePath, entry);
+        const todayHeader = `## ${new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}`;
+        const bullet = `- ${checkbox} [${new Date().toLocaleDateString()}] ${originalItem.content}${statusTag}`;
+
+        const fileContent = fs.readFileSync(filePath, 'utf8');
+        if (!fileContent.includes(originalItem.content)) {
+            appendDatedBullet(filePath, todayHeader, bullet);
+        }
 
         // Mark as processed in log.md
         const taggedLine = `${originalItem.original} #${item.category}`;
@@ -184,36 +426,41 @@ async function moveItems(analyzed) {
     }
 }
 
-// Main
+// Main — default: log.md triage (unchanged). With --notebook <path>: triage one notes/ file.
 async function main() {
-    console.log("🧠 Starting Triage Agent (Natural Language Mode)...\n");
-    
+    const argv = process.argv.slice(2);
+    const nb = argv.indexOf('--notebook');
+    if (nb !== -1 && argv[nb + 1]) {
+        await processNotebookFile(path.resolve(argv[nb + 1]));
+        return;
+    }
+
+    console.log('🧠 Starting Triage Agent (Natural Language Mode)...\n');
+
     if (!API_KEY) {
-        console.log("❌ No NVIDIA API Key found.");
+        console.log('❌ No NVIDIA API Key found.');
         return;
     }
 
     const items = getUnprocessedItems();
-    // Store globally for lookup
-    global.items = items; 
 
     if (items.length === 0) {
-        console.log("✨ No unprocessed items found in log.md");
+        console.log('✨ No unprocessed items found in log.md');
         return;
     }
 
     console.log(`Found ${items.length} unprocessed items. Analyzing context...`);
-    
+
     const analyzed = await analyzeAndCategorize(items);
-    
+
     if (analyzed && analyzed.length > 0) {
-        await moveItems(analyzed);
+        await moveItems(analyzed, items);
     } else {
-        console.log("❌ AI returned no valid categories.");
+        console.log('❌ AI returned no valid categories.');
     }
 }
 
-// Global reference for lookup
-let items = [];
-
-main();
+main().catch(err => {
+    console.error(err);
+    process.exit(1);
+});

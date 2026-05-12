@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!--
+      EXAMPLE launchd job for the daily learning topic generator. Picks a new
+      topic each morning, appends it to wiki/daily-learning.md, and avoids
+      repeating anything already in wiki/learning/.
+
+      USAGE:
+        1. Copy to ~/Library/LaunchAgents/com.brain.daily-learning.plist
+        2. Replace every __PLACEHOLDER__ with real values.
+        3. Load:
+             launchctl load ~/Library/LaunchAgents/com.brain.daily-learning.plist
+        4. Verify:
+             launchctl kickstart -k gui/$UID/com.brain.daily-learning
+             head wiki/daily-learning.md
+
+      Invokes node directly (no /bin/bash wrapper) so only /opt/homebrew/bin/node
+      needs macOS Full Disk Access to reach files under ~/Documents.
+
+      NOTE: contains a secret in EnvironmentVariables. The repo's .gitignore
+      blocks scripts/*.plist; the *.plist.example pattern is safe to commit.
+    -->
+    <key>Label</key>
+    <string>com.brain.daily-learning</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/opt/homebrew/bin/node</string>
+        <string>__REPO_PATH__/scripts/generate-daily-learning.js</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>__REPO_PATH__</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+        <key>HOME</key>
+        <string>__HOME_PATH__</string>
+        <key>NVIDIA_API_KEY</key>
+        <string>__NVIDIA_API_KEY__</string>
+    </dict>
+
+    <!-- Fire at 6:00 AM daily. -->
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>6</integer>
+        <key>Minute</key>
+        <integer>0</integer>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>/tmp/daily-learning.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/daily-learning.err</string>
+</dict>
+</plist>

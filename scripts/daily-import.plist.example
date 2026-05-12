@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!--
+      EXAMPLE launchd job for the Telegram importer + triage agent.
+
+      USAGE:
+        1. Copy this file to ~/Library/LaunchAgents/com.brain.daily-import.plist
+        2. Replace every __PLACEHOLDER__ below with real values from your .env
+           and the absolute path to this repo on your machine.
+        3. Load it:
+             launchctl load ~/Library/LaunchAgents/com.brain.daily-import.plist
+        4. Force a first run to verify:
+             launchctl kickstart -k gui/$UID/com.brain.daily-import
+             cat /tmp/daily-import.log
+
+      NOTE: The real plist (in ~/Library/LaunchAgents) will contain secrets in
+      EnvironmentVariables. The repo's .gitignore blocks scripts/*.plist so a
+      stray copy here won't accidentally get committed. The *.plist.example
+      pattern is the only one that's safe to commit.
+
+      ALTERNATIVE: load secrets at runtime via `dotenv` instead of baking them
+      into EnvironmentVariables. If you go that route, drop the secret env
+      keys from this file and add `require('dotenv').config()` to the script.
+    -->
+    <key>Label</key>
+    <string>com.brain.daily-import</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/opt/homebrew/bin/node</string>
+        <string>__REPO_PATH__/scripts/daily-import.js</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>__REPO_PATH__</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+        <key>HOME</key>
+        <string>__HOME_PATH__</string>
+        <key>TELEGRAM_BOT_TOKEN</key>
+        <string>__TELEGRAM_BOT_TOKEN__</string>
+        <key>TELEGRAM_CHAT_ID</key>
+        <string>__TELEGRAM_CHAT_ID__</string>
+        <key>NVIDIA_API_KEY</key>
+        <string>__NVIDIA_API_KEY__</string>
+    </dict>
+
+    <!-- Every 3600 seconds (1 hour). If the laptop was asleep, fires on wake. -->
+    <key>StartInterval</key>
+    <integer>3600</integer>
+
+    <!-- Also fire whenever the agent loads (login / boot / explicit bootstrap). -->
+    <key>RunAtLoad</key>
+    <true/>
+
+    <!-- Prevent overlapping runs if a previous import is still going. -->
+    <key>ThrottleInterval</key>
+    <integer>60</integer>
+
+    <key>StandardOutPath</key>
+    <string>/tmp/daily-import.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/daily-import.err</string>
+</dict>
+</plist>
