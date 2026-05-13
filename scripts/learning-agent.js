@@ -6,6 +6,9 @@
 
 const fs = require('fs');
 const path = require('path');
+const { applyRepoEnv } = require('./load-repo-env');
+
+applyRepoEnv(__dirname);
 
 const WIKI_DIR = path.join(__dirname, '../wiki');
 const AGENTS_DIR = path.join(__dirname, '../agents');

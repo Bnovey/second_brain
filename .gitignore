@@ -17,16 +17,16 @@ Thumbs.db
 
 # --- RUNTIME STATE ---
 .telegram_offset
+.triage-run.log
 
-# --- NODE MODULES (only present if you opt-in to npm deps) ---
+# --- NODE MODULES (If you add package.json later) ---
 node_modules/
 
 # --- SPECIFIC TO YOUR SETUP ---
-# Local config files holding keys
+# If you ever create local config files that hold keys
 config.local.js
 
-# launchd plists embed API keys in EnvironmentVariables — never commit.
-# Only the *.plist.example templates are safe to commit.
+# launchd plists may contain API keys in EnvironmentVariables — never commit
 scripts/*.plist
 
 # --- OBSIDIAN STRAYS AT REPO ROOT ---

@@ -9,6 +9,9 @@
 
 const fs = require('fs');
 const path = require('path');
+const { applyRepoEnv } = require('./load-repo-env');
+
+applyRepoEnv(__dirname);
 
 // Config
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
@@ -100,7 +103,7 @@ async function main() {
         console.log("\n🧠 Running triage...");
         const { execSync } = require('child_process');
         try {
-            execSync(`node "${path.join(__dirname, 'triage-agent.js')}"`, { stdio: 'inherit' });
+            execSync(`"${process.execPath}" "${path.join(__dirname, 'triage-agent.js')}"`, { stdio: 'inherit' });
         } catch (e) {
             console.log("⚠️ Triage failed:", e.message);
         }

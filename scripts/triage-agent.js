@@ -16,13 +16,24 @@
 
 const fs = require('fs');
 const path = require('path');
+const { applyRepoEnv } = require('./load-repo-env');
+
+applyRepoEnv(__dirname);
 
 const WIKI_ROOT = path.join(__dirname, '../wiki');
 const LOG_PATH = path.join(WIKI_ROOT, 'log.md');
 const NOTES_DIR = path.join(WIKI_ROOT, 'notes');
 const AGENTS_DIR = path.join(__dirname, '../agents');
 const INSTRUCTIONS_FILE = path.join(AGENTS_DIR, 'triage-instructions.md');
+const TRIAGE_RUN_LOG = path.join(__dirname, '..', '.triage-run.log');
+
 const API_KEY = process.env.NVIDIA_API_KEY || '';
+
+function logTriage(msg) {
+  try {
+    fs.appendFileSync(TRIAGE_RUN_LOG, `[${new Date().toISOString()}] ${msg}\n`);
+  } catch (_) {}
+}
 
 // Built-in fallback prompt used only if agents/triage-instructions.md is
 // missing or unreadable. Keep this in sync with the markdown's HARD RULES.
@@ -62,6 +73,21 @@ const DIRS = {
 Object.values(DIRS).forEach(dir => {
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 });
+
+/** Log lines already processed by triage (HTML comment or legacy ` #category` suffix). */
+const TRIAGE_LOG_MARKERS = new Set([
+  ...Object.keys(DIRS),
+  'ignore',
+  'jobs',
+  'goals',
+  'areas',
+]);
+
+function logLineAlreadyTriaged(trimmed) {
+  if (/<!--\s*#[\w-]+\s*-->\s*$/.test(trimmed)) return true;
+  const m = trimmed.match(/\s#([\w-]+)\s*$/);
+  return !!(m && TRIAGE_LOG_MARKERS.has(m[1].toLowerCase()));
+}
 
 // Categories the triage agent is allowed to pick on its own. Anything outside
 // this set must be opted into explicitly via an `@hint` token in the message.
@@ -175,18 +201,18 @@ function markNotebookTriaged(absPath, front, body, category) {
 function getUnprocessedItems() {
     if (!fs.existsSync(LOG_PATH)) return [];
     const content = fs.readFileSync(LOG_PATH, 'utf8');
-    
+
     const lines = content.split('\n');
-    const recentLines = lines.slice(-50); 
-    
     const unprocessed = [];
-    recentLines.forEach((line, index) => {
+
+    for (const line of lines) {
         const trimmed = line.trim();
-        
-        // Skip headers, strava, or already tagged items
-        if (!trimmed.startsWith('- [') || trimmed.includes('#strava') || trimmed.match(/#\w+/)) {
-            return;
-        }
+
+        // Skip headers, Strava lines, or lines already marked as triaged.
+        // (Do NOT skip on arbitrary `#word` inside the message — that was
+        // incorrectly blocking hashtags like #ideas in the capture text.)
+        if (!trimmed.startsWith('- [') || trimmed.includes('#strava')) continue;
+        if (logLineAlreadyTriaged(trimmed)) continue;
 
         // Extract content: "- [10:00 AM] Content here" -> "Content here"
         const match = trimmed.match(/-\s*\[.*?\]\s*(.*)/);
@@ -197,11 +223,10 @@ function getUnprocessedItems() {
             unprocessed.push({
                 original: trimmed,
                 content: cleaned || raw,
-                categoryHint: hint, // null unless an `@keyword` opt-in was found
-                lineIndex: lines.length - 50 + index,
+                categoryHint: hint,
             });
         }
-    });
+    }
     return unprocessed;
 }
 
@@ -289,6 +314,7 @@ async function processNotebookFile(absPath) {
 
     if (!API_KEY) {
         console.log('❌ No NVIDIA API Key found.');
+        logTriage('notebook triage: missing NVIDIA_API_KEY');
         return;
     }
     if (!fs.existsSync(resolved)) return;
@@ -409,8 +435,10 @@ async function moveItems(analyzed, items) {
             appendDatedBullet(filePath, todayHeader, bullet);
         }
 
-        // Mark as processed in log.md
-        const taggedLine = `${originalItem.original} #${item.category}`;
+        // Mark as processed in log.md — keep the human-visible line unchanged
+        // and append an HTML comment so Obsidian still shows the full capture.
+        // (Legacy lines used ` #category` at end; logLineAlreadyTriaged accepts both.)
+        const taggedLine = `${originalItem.original} <!-- #${item.category} -->`;
         content = content.replace(originalItem.original, taggedLine);
         
         changes++;
@@ -431,14 +459,18 @@ async function main() {
     const argv = process.argv.slice(2);
     const nb = argv.indexOf('--notebook');
     if (nb !== -1 && argv[nb + 1]) {
+        logTriage(`notebook triage: ${argv[nb + 1]}`);
         await processNotebookFile(path.resolve(argv[nb + 1]));
         return;
     }
 
     console.log('🧠 Starting Triage Agent (Natural Language Mode)...\n');
+    logTriage('log triage start');
 
     if (!API_KEY) {
-        console.log('❌ No NVIDIA API Key found.');
+        const msg = 'No NVIDIA_API_KEY (set in shell or repo .env)';
+        console.log(`❌ ${msg}`);
+        logTriage(`ERROR: ${msg}`);
         return;
     }
 
@@ -446,21 +478,26 @@ async function main() {
 
     if (items.length === 0) {
         console.log('✨ No unprocessed items found in log.md');
+        logTriage('no unprocessed log lines');
         return;
     }
 
     console.log(`Found ${items.length} unprocessed items. Analyzing context...`);
+    logTriage(`processing ${items.length} item(s)`);
 
     const analyzed = await analyzeAndCategorize(items);
 
     if (analyzed && analyzed.length > 0) {
         await moveItems(analyzed, items);
+        logTriage('moveItems finished');
     } else {
         console.log('❌ AI returned no valid categories.');
+        logTriage('ERROR: AI returned no valid categories');
     }
 }
 
 main().catch(err => {
+    logTriage(`FATAL: ${err.stack || err.message || err}`);
     console.error(err);
     process.exit(1);
 });

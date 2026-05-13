@@ -3,11 +3,15 @@ const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
 const { execSync, spawn } = require('child_process');
+const { loadRepoEnv } = require('./load-repo-env');
 
 const WIKI_DIR = path.join(__dirname, '../wiki');
 const LOG_PATH = path.join(WIKI_DIR, 'log.md');
 const NOTEBOOK_DIR = path.join(WIKI_DIR, 'notes');
 const REVIEWS_DIR = path.join(WIKI_DIR, 'weekly-reviews');
+
+/** First Weekly Review entry after launching `brain` runs weekly-summary.js; later entries in the same process only read the week file. Resets when you quit the dashboard. */
+let weeklySummaryRanThisBrainSession = false;
 
 // ── Sage palette ─────────────────────────────────────────────────────────────
 // Background: muted dark green-gray.  Foreground: pale cream + soft sage accents.
@@ -811,13 +815,24 @@ function markTaskComplete(task) {
 }
 
 function runTriageInBackground() {
-  const child = spawn('node', [path.join(__dirname, 'triage-agent.js')], { stdio: 'ignore', detached: true });
+  const script = path.join(__dirname, 'triage-agent.js');
+  const env = { ...process.env, ...loadRepoEnv(__dirname) };
+  const child = spawn(process.execPath, [script], {
+    env,
+    detached: true,
+    stdio: 'ignore',
+  });
   child.unref();
 }
 
 function runNotebookTriageInBackground(notePath) {
   const script = path.join(__dirname, 'triage-agent.js');
-  const child = spawn('node', [script, '--notebook', notePath], { stdio: 'ignore', detached: true });
+  const env = { ...process.env, ...loadRepoEnv(__dirname) };
+  const child = spawn(process.execPath, [script, '--notebook', notePath], {
+    env,
+    detached: true,
+    stdio: 'ignore',
+  });
   child.unref();
 }
 
@@ -1510,6 +1525,7 @@ async function todayDashboard() {
       if (message) sendMessageToLog(message);
       await new Promise(r => setTimeout(r, 700));
     }
+    // 'refresh' falls through — loop redraws the dashboard
   }
 }
 
@@ -1517,9 +1533,35 @@ async function weeklyReview() {
   const [year, weekNum] = getWeekNumber(new Date());
   const weekFile = path.join(REVIEWS_DIR, `${year}-W${weekNum}.md`);
 
-  clearScreen();
-  console.log(`${' '.repeat(uiLeftPad() + 2)}${c.dim}Generating Week ${weekNum} summary…`);
-  try { execSync(`node "${path.join(__dirname, 'weekly-summary.js')}"`, { stdio: 'pipe' }); } catch (_) {}
+  /** Non-empty markdown body after YAML frontmatter, or null if missing/empty. */
+  function readWeekDisplayBody() {
+    if (!fs.existsSync(weekFile)) return null;
+    let content = fs.readFileSync(weekFile, 'utf8');
+    if (content.startsWith('---')) {
+      const end = content.indexOf('---', 3);
+      if (end !== -1) content = content.slice(end + 3).trimStart();
+    }
+    const body = content.trimEnd();
+    return body.length > 0 ? body : null;
+  }
+
+  function runWeeklyGeneration() {
+    clearScreen();
+    console.log(`${' '.repeat(uiLeftPad() + 2)}${c.dim}Generating Week ${weekNum} summary…`);
+    try {
+      execSync(`node "${path.join(__dirname, 'weekly-summary.js')}"`, { stdio: 'pipe' });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // Run the generator only once per dashboard session; returning from the main
+  // menu re-reads wiki/weekly-reviews/<year>-W<week>.md without re-running.
+  if (!weeklySummaryRanThisBrainSession) {
+    runWeeklyGeneration();
+    weeklySummaryRanThisBrainSession = true;
+  }
 
   while (true) {
     // Exit alt screen so terminal scroll handles any overflow naturally
@@ -1535,13 +1577,9 @@ async function weeklyReview() {
     process.stdout.write(`${wl}${c.border}│${c.bright}${c.white}${weekTitle}${' '.repeat(Math.max(0, W - 2 - vw(weekTitle)))}${c.border}│${right}`);
     process.stdout.write(`${wl}${c.border}└${border}┘${right}`);
 
-    if (fs.existsSync(weekFile)) {
-      let content = fs.readFileSync(weekFile, 'utf8');
-      if (content.startsWith('---')) {
-        const end = content.indexOf('---', 3);
-        if (end !== -1) content = content.slice(end + 3).trimStart();
-      }
-      content.trimEnd().split('\n').forEach(l => console.log(`  ${l}`));
+    const body = readWeekDisplayBody();
+    if (body) {
+      body.split('\n').forEach(l => console.log(`  ${l}`));
       console.log('');
     } else {
       console.log(`  ${c.red}Failed to generate summary.`);

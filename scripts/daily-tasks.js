@@ -11,6 +11,9 @@
 const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
+const { applyRepoEnv } = require('./load-repo-env');
+
+applyRepoEnv(__dirname);
 
 const WIKI_DIR = path.join(__dirname, '../wiki');
 const API_KEY = process.env.NVIDIA_API_KEY || ''; 
@@ -23,7 +26,7 @@ async function runTriage() {
     console.log("🧠 Running Triage Agent...\n");
     try {
         const triageScript = path.join(__dirname, 'triage-agent.js');
-        execSync(`node "${triageScript}"`, { stdio: 'inherit' });
+        execSync(`"${process.execPath}" "${triageScript}"`, { stdio: 'inherit' });
     } catch (e) {
         console.log("⚠️ Triage failed or skipped:", e.message);
     }

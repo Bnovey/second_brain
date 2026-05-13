@@ -1,6 +1,6 @@
 # Second Brain
 
-A personal knowledge management system built on plain markdown files. Send thoughts to Telegram from your phone, sync workouts from Strava, and let an AI agent sort everything into the right place. All data lives locally — no SaaS, no subscriptions.
+A personal knowledge management system built on plain markdown files. Send thoughts to Telegram from your phone, sync workouts from Strava, drive a terminal dashboard for daily tasks, and let an AI agent sort everything into the right place. All data lives locally — no SaaS, no subscriptions.
 
 ---
 
@@ -8,22 +8,26 @@ A personal knowledge management system built on plain markdown files. Send thoug
 
 ```
 Phone (Telegram) ──▶ daily-import.js ──▶ wiki/log.md
-Strava            ──▶ import-strava.js ──▶ wiki/activity/log.md
-                                               │
-                                        triage-agent.js (NVIDIA AI)
-                                               │
-                         ┌─────────────────────┼──────────────────────┐
-                         ▼                     ▼                      ▼
-                  wiki/tasks/         wiki/ideas/            wiki/learning/
-                  wiki/projects/      wiki/health/           wiki/people/
-                         │
-                  weekly-summary.js ──▶ wiki/weekly-reviews/YYYY-W##.md
+Strava           ──▶ import-strava.js ──▶ wiki/activity/log.md
+                                              │
+                                       triage-agent.js (NVIDIA AI)
+                                              │
+                        ┌─────────────────────┼──────────────────────┐
+                        ▼                     ▼                      ▼
+                 wiki/tasks/         wiki/ideas/            wiki/learning/
+                 wiki/projects/      wiki/health/           wiki/people/
+                        │
+                 ui-dashboard.js ──▶ interactive terminal UI
+                 weekly-summary.js ──▶ wiki/weekly-reviews/YYYY-W##.md
+                 learning-agent.js ──▶ wiki/daily-learning.md
 ```
 
 1. You send messages to your Telegram bot throughout the day — quick thoughts, tasks, ideas, things you learned.
-2. `daily-import.js` runs every 30 minutes and appends them to `wiki/log.md`, grouped by date.
-3. `triage-agent.js` reads unprocessed log entries and uses AI to route them: tasks go to `tasks/main-tasks.md`, ideas get their own page in `ideas/`, health notes go to `health/`, and so on.
-4. `weekly-summary.js` pulls your log + Strava data and generates an AI-written review saved to `wiki/weekly-reviews/`.
+2. `daily-import.js` runs hourly and appends them to `wiki/log.md`, grouped by date.
+3. `triage-agent.js` reads unprocessed log entries and uses AI to route them: tasks go to `tasks/main-tasks.md`, ideas get their own page in `ideas/`, learning notes land in `learning/`, and so on. By default it only routes to `tasks` / `learning` / `ideas` unless you opt in with a `@hint` (for example `@health Ran 5k`).
+4. `ui-dashboard.js` is an interactive TUI for today’s tasks, carry-over, completed work, attached notes, the daily learning topic, and a notebook. Multi-select to complete tasks; add quick (💭) or detailed (📎) notes on a task; edit notes in place.
+5. `learning-agent.js` proposes one new topic each morning, scoped to your interests and avoiding topics already in `wiki/learning/`.
+6. `weekly-summary.js` pulls your log and Strava data and generates an AI-written review in `wiki/weekly-reviews/`.
 
 The entire wiki is Obsidian-compatible — wikilinks, graph view, search, and templates all work out of the box.
 
@@ -31,9 +35,9 @@ The entire wiki is Obsidian-compatible — wikilinks, graph view, search, and te
 
 ## Requirements
 
-- **Node.js** v18+ (uses native `fetch` — no `npm install` needed)
-- **macOS** for the launchd auto-import (Linux/Windows users can set up a cron job instead)
-- API keys for whichever integrations you want (all optional except what you use)
+- **Node.js** v18+ (uses native `fetch` — no `npm install` needed for the core scripts)
+- **macOS** for the launchd examples (Linux or Windows can use cron or Task Scheduler instead)
+- API keys only for the integrations you turn on
 
 ---
 
@@ -52,193 +56,156 @@ cd my-brain
 node scripts/setup.js
 ```
 
-The setup script walks you through everything interactively:
+The setup script walks you through:
 
-- Your name, role, projects, goals, and interests — generates a personalized wiki page for each
+- Your name, role, projects, goals, and interests — generates personalized wiki pages
 - Which integrations you want (Telegram, Strava, NVIDIA)
 - Prompts for API keys and writes your `.env` file
-- Optionally adds `today` and `week` shell aliases to your terminal
-- Optionally installs a launchd job to auto-import Telegram every 30 minutes
+- Optionally adds `today`, `week`, and `brain` shell aliases
 
-After setup, open the folder as an Obsidian vault and you're ready to go.
+### 3. Open the dashboard
+
+```bash
+./brain.sh
+# or: node scripts/ui-dashboard.js
+```
 
 ---
 
-## Terminal Shortcuts
+## Terminal shortcuts
 
-If you chose to add aliases during setup, you can run from anywhere:
-
-```bash
-today   # AI summary of today's log entries
-week    # Generate weekly review + sync Strava
-```
-
-To activate them in your current terminal session:
+If you added aliases during setup:
 
 ```bash
-source ~/.zshrc   # or ~/.bashrc
+brain   # interactive dashboard
+today   # AI summary of today’s log
+week    # weekly review + Strava sync
 ```
+
+Reload your shell config: `source ~/.zshrc` (or `~/.bashrc`).
 
 ---
 
 ## Integrations
 
-### Telegram (Capture)
+### Telegram (capture)
 
-Send messages to a private Telegram bot from your phone. They get imported into `wiki/log.md` automatically.
+Messages go to `wiki/log.md`.
 
-**Setup:**
-1. Message `@BotFather` on Telegram → `/newbot` → copy the token
-2. Message `@userinfobot` → copy your Chat ID
-3. Add both to your `.env`:
-   ```
-   TELEGRAM_BOT_TOKEN=123456:ABC...
-   TELEGRAM_CHAT_ID=123456789
-   ```
+**Setup:** create a bot with `@BotFather`, get your chat id from `@userinfobot`, then in `.env`:
 
-**Run manually:**
-```bash
-node scripts/daily-import.js
+```
+TELEGRAM_BOT_TOKEN=123456:ABC...
+TELEGRAM_CHAT_ID=123456789
 ```
 
-**Auto-import (macOS):** The setup script can install a launchd job that runs this every 30 minutes. To do it manually:
-```bash
-# The plist is written to ~/Library/LaunchAgents/com.secondbrain.import.plist
-launchctl load ~/Library/LaunchAgents/com.secondbrain.import.plist
-```
+**Run manually:** `node scripts/daily-import.js`
 
-To stop auto-import:
-```bash
-launchctl unload ~/Library/LaunchAgents/com.secondbrain.import.plist
-```
+**`@hint` routing:** the triage agent defaults to `tasks`, `learning`, and `ideas`. To route elsewhere, prefix the message, for example `@health`, `@project`, `@people`, `@job`, `@goal`, `@area`. The hint is stripped before saving.
+
+**Auto-import (macOS):** see [Auto-run with launchd](#auto-run-with-launchd).
 
 ---
 
-### Strava (Fitness)
+### Strava (fitness)
 
-Syncs your runs, rides, and swims into `wiki/activity/log.md`.
+Syncs activities into `wiki/activity/log.md`.
 
-**Setup:**
-1. Go to [strava.com/settings/api](https://www.strava.com/settings/api) and create an app
-2. Add credentials to `.env`:
-   ```
-   STRAVA_CLIENT_ID=your-client-id
-   STRAVA_CLIENT_SECRET=your-client-secret
-   ```
-3. Authorize once to get an auth code. Visit this URL in your browser (replace `YOUR_CLIENT_ID`):
-   ```
-   https://www.strava.com/oauth/authorize?client_id=YOUR_CLIENT_ID&response_type=code&redirect_uri=http://localhost&approval_prompt=force&scope=activity:read_all
-   ```
-   Copy the `code=` value from the redirect URL and add it to `.env`:
-   ```
-   STRAVA_AUTH_CODE=your-auth-code
-   ```
-4. Run once to exchange the code for a persistent token:
-   ```bash
-   node scripts/import-strava.js
-   ```
-   This saves a token to `.strava_token` — you won't need the auth code again.
-
-**Run manually:**
-```bash
-node scripts/import-strava.js
-```
+1. Create an app at [strava.com/settings/api](https://www.strava.com/settings/api)
+2. Put `STRAVA_CLIENT_ID` and `STRAVA_CLIENT_SECRET` in `.env`
+3. Open the OAuth URL (see older README or Strava docs), copy the `code` into `STRAVA_AUTH_CODE`
+4. Run once: `node scripts/import-strava.js` — writes `.strava_token`
 
 ---
 
 ### NVIDIA NIM (AI)
 
-Powers the triage agent and weekly summary using Llama 3.1. Free tier available.
+Used by triage, daily tasks, daily learning, and weekly summary.
 
-**Setup:**
-1. Get a free key at [build.nvidia.com](https://build.nvidia.com)
-2. Add to `.env`:
-   ```
-   NVIDIA_API_KEY=nvapi-...
-   ```
-
-**Scripts that use it:**
-- `triage-agent.js` — sorts log entries into the right wiki pages
-- `daily-tasks.js` — generates a to-do list from today's log
-- `weekly-summary.js` — writes your weekly review
+1. Key from [build.nvidia.com](https://build.nvidia.com)
+2. In `.env`: `NVIDIA_API_KEY=nvapi-...`
 
 ---
 
-## Scripts Reference
+## Auto-run with launchd
+
+Example plists (placeholders only — **no real keys**):
+
+- `scripts/daily-import.plist.example` — hourly import + triage, runs at login
+- `scripts/daily-learning.plist.example` — daily topic at 06:00, runs at login
+
+Copy to `~/Library/LaunchAgents/`, replace every `__PLACEHOLDER__` (repo path, `HOME`, tokens), then `launchctl load` the plist.
+
+If you see “Operation not permitted” for files under `~/Documents`, grant **Full Disk Access** to `/opt/homebrew/bin/node` (or whichever `node` you use in the plist).
+
+Committed copies of real plists under `scripts/*.plist` are **gitignored** because they often embed secrets.
+
+---
+
+## Scripts reference
 
 | Command | What it does |
 |---|---|
-| `node scripts/setup.js` | First-time setup — generates wiki + .env |
-| `node scripts/daily-import.js` | Imports new Telegram messages into log.md |
-| `node scripts/daily-tasks.js` | AI summary of today's log → terminal output |
-| `node scripts/triage-agent.js` | AI sorts unprocessed log entries into wiki folders |
-| `node scripts/import-strava.js` | Syncs recent Strava activities into activity/log.md |
-| `node scripts/weekly-summary.js` | Runs triage + Strava sync + generates weekly review |
+| `node scripts/setup.js` | First-time setup — wiki + `.env` |
+| `./brain.sh` / `node scripts/ui-dashboard.js` | Interactive dashboard |
+| `node scripts/daily-import.js` | Telegram → `log.md` + triage |
+| `node scripts/daily-tasks.js` | AI summary of today’s log |
+| `node scripts/triage-agent.js` | Triage unprocessed log bullets |
+| `node scripts/triage-agent.js --notebook <path>` | Triage one note file |
+| `node scripts/import-strava.js` | Strava → `activity/log.md` |
+| `node scripts/weekly-summary.js` | Triage + Strava + weekly review |
+| `node scripts/generate-daily-learning.js` | Append today’s learning topic |
 
 ---
 
-## Wiki Structure
+## Wiki structure
 
 ```
 wiki/
-├── index.md          # Master catalog of all pages
-├── log.md            # Append-only daily log (Telegram imports land here)
-├── overview.md       # High-level dashboard — update weekly
-├── inbox.md          # Quick capture — triage periodically
-├── projects/         # Active projects (status, tasks, notes)
-├── goals/            # Short and long-term goals with progress markers
-├── interests/        # Hobby and topic deep-dives
-├── ideas/            # Raw ideas — no filter, just capture
-├── areas/            # Ongoing responsibilities (finance, health, etc.)
-├── health/           # Fitness tracking, nutrition, mental health
-├── learning/         # Notes from courses, books, articles
-├── jobs/             # Work roles and internships
-├── people/           # Key people and relationship notes
-├── activity/         # Strava fitness log
-└── weekly-reviews/   # AI-generated weekly summaries
+├── index.md
+├── log.md
+├── overview.md
+├── inbox.md
+├── daily-learning.md
+├── projects/
+├── goals/
+├── interests/
+├── ideas/
+├── areas/
+├── health/
+├── learning/
+├── jobs/
+├── people/
+├── activity/
+├── tasks/          # main-tasks.md + completed.md (archive)
+├── notes/
+└── weekly-reviews/
 ```
 
-Every page follows the same convention:
-
-```yaml
----
-title: "Page Title"
-tags: [tag1, tag2]
-created: YYYY-MM-DD
-updated: YYYY-MM-DD
-status: active   # active | stalled | done
----
-```
-
-Cross-references use Obsidian wikilink syntax: `[[projects/my-project]]`
+Frontmatter convention: `title`, `tags`, `created`, `updated`, optional `status`. Wikilinks: `[[projects/my-project]]`.
 
 ---
 
-## AI Triage
+## Interactive dashboard
 
-`triage-agent.js` reads unprocessed entries from `log.md` and routes them using AI:
+- **Today** — today + carry-over + completed; multi-select complete; open a task for 💭 / 📎 notes
+- **Notebook** — `wiki/notes/`
+- **Weekly review** — generates and shows the current week file
+- **Send to log** — append to `log.md` and triage
 
-| Log entry | Where it goes |
-|---|---|
-| "Buy groceries" | `tasks/main-tasks.md` as `- [ ]` |
-| "Idea: build a habit tracker" | new page in `ideas/` |
-| "Read about transformer architecture" | `learning/` |
-| "Ran 5k this morning" | `health/` |
-| "Met with Sarah from Acme" | `people/` |
-
-The routing instructions live in `agents/triage-instructions.md` — edit that file to customize behavior for your workflow.
+Top status line: open / done / note counts and today’s learning topic when available.
 
 ---
 
-## Using with an LLM (Claude, ChatGPT, etc.)
+## AI triage
 
-`AGENTS.md` at the root is a schema file that tells an LLM how the wiki is structured. Drop it into any conversation along with your wiki files and ask the AI to:
+Behavior is defined in `agents/triage-instructions.md`. Daily learning rules live in `agents/learning-agent.md`.
 
-- **Ingest** new information and create/update pages
-- **Query** your knowledge base and synthesize answers
-- **Triage** your inbox
-- **Lint** the wiki for broken links, orphaned pages, and stale content
-- **Generate** a weekly review
+---
+
+## Using with an LLM
+
+Use root `AGENTS.md` as the schema when you paste wiki context into Claude, ChatGPT, etc.
 
 ---
 

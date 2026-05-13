@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 const fs = require('fs');
 const path = require('path');
+const { applyRepoEnv } = require('./load-repo-env');
+
+applyRepoEnv(__dirname);
 
 // --- CONFIGURATION ---
 const LOG_PATH = path.join(__dirname, '../wiki/log.md');
@@ -163,7 +166,7 @@ async function main() {
     try {
         console.log("🧠 Running Triage Agent...");
         const { execSync } = require('child_process');
-        execSync('node "' + __dirname + '/triage-agent.js"', { stdio: 'inherit' });
+        execSync(`"${process.execPath}" "${path.join(__dirname, 'triage-agent.js')}"`, { stdio: 'inherit' });
     } catch (e) {
         console.log("⚠️ Triage failed:", e.message);
     }
