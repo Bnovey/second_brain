@@ -2,6 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const { applyRepoEnv } = require('./load-repo-env');
+const { prependAfterH2InString } = require('./repo-markdown-helpers');
 
 applyRepoEnv(__dirname);
 
@@ -11,8 +12,8 @@ const ACTIVITY_LOG_PATH = path.join(__dirname, '../wiki/activity/log.md');
 const TOKEN_FILE = path.join(__dirname, '../.strava_token');
 const REVIEWS_DIR = path.join(__dirname, '../wiki/weekly-reviews');
 const API_KEY = process.env.NVIDIA_API_KEY || '';
-const CLIENT_ID = "238890";
-const CLIENT_SECRET = "b4ce7797cd28efa74dd350e87e209225e4844785";
+const CLIENT_ID = process.env.STRAVA_CLIENT_ID || '';
+const CLIENT_SECRET = process.env.STRAVA_CLIENT_SECRET || '';
 
 // --- STRAVA FUNCTIONS ---
 async function exchangeToken(token, type) {
@@ -59,7 +60,6 @@ async function fetchStravaActivities() {
     return data;
 }
 
-// THIS IS THE MISSING FUNCTION
 function appendStravaToActivityLog(activities) {
     if (activities.length === 0) {
         console.log("✨ No new Strava activities.");
@@ -82,12 +82,7 @@ function appendStravaToActivityLog(activities) {
         const logEntry = `- [${timeStr}] ${emoji} ${activity.name} (${miles} mi, ${movingTimeMin} min) #strava`;
         if (!content.includes(logEntry)) {
             const sectionHeader = `## ${dateStr}`;
-            if (!content.includes(sectionHeader)) {
-                content += `\n${sectionHeader}\n\n${logEntry}\n`;
-            } else {
-                const regex = new RegExp(`(${sectionHeader}\\n\\n[\\s\\S]*?)(\\n## |$)`);
-                content = content.replace(regex, (match, p1, p2) => `${p1}${logEntry}\n${p2}`);
-            }
+            content = prependAfterH2InString(content, sectionHeader, logEntry);
             changes++;
             console.log(`✅ Added to Activity Log: ${activity.name}`);
         }

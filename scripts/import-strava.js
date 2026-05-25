@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 const fs = require('fs');
 const path = require('path');
+const { prependAfterH2InString } = require('./repo-markdown-helpers');
 // --- YOUR CREDENTIALS ---
-const CLIENT_ID = "238890";
-const CLIENT_SECRET = "b4ce7797cd28efa74dd350e87e209225e4844785";
-const AUTH_CODE = "4e65daa51710cbbeecd093e80c361b13395fedb9";
+const CLIENT_ID = "";
+const CLIENT_SECRET = "";
+const AUTH_CODE = "";
 const SCRIPT_DIR = path.join(__dirname, '..');
 const LOG_PATH = path.join(SCRIPT_DIR, 'wiki', 'log.md');
 const TOKEN_FILE = path.join(SCRIPT_DIR, '.strava_token');
@@ -22,7 +23,7 @@ async function getInitialToken() {
         const response = await fetch(url, { method: 'POST', body: params });
         const data = await response.json();
         if (data.error) throw new Error(`Strava Error: ${data.error}`);
-        
+
         // Save the token
         fs.writeFileSync(TOKEN_FILE, JSON.stringify({
             access_token: data.access_token,
@@ -41,14 +42,14 @@ async function fetchActivities(accessToken) {
     const thirtyDaysAgo = new Date();
     thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
     const afterTimestamp = Math.floor(thirtyDaysAgo.getTime() / 1000);
-    
+
     const url = `https://www.strava.com/api/v3/athlete/activities?after=${afterTimestamp}&per_page=200`;
     console.log(`📡 Fetching activities since ${thirtyDaysAgo.toDateString()}...`);
-    
+
     const response = await fetch(url, {
         headers: { 'Authorization': `Bearer ${accessToken}` }
     });
-    
+
     const data = await response.json();
     if (data.error) throw new Error(`Strava API Error: ${data.error}`);
     return data;
@@ -76,16 +77,11 @@ function appendToLog(activities) {
         else if (activity.type === 'Walk') emoji = '🚶';
         const miles = (activity.distance ? activity.distance / 1609.34 : 0).toFixed(2);
         const movingTimeMin = activity.moving_time ? Math.round(activity.moving_time / 60) : 0;
-        
+
         const logEntry = `- [${timeStr}] ${emoji} ${activity.name} (${miles} mi, ${movingTimeMin} min) #strava`;
         if (!content.includes(logEntry)) {
             const sectionHeader = `## ${dateStr}`;
-            if (!content.includes(sectionHeader)) {
-                content += `\n${sectionHeader}\n\n${logEntry}\n`;
-            } else {
-                const regex = new RegExp(`(${sectionHeader}\\n\\n[\\s\\S]*?)(\\n## |$)`);
-                content = content.replace(regex, (match, p1, p2) => `${p1}${logEntry}\n${p2}`);
-            }
+            content = prependAfterH2InString(content, sectionHeader, logEntry);
             changes++;
             console.log(`✅ Added: ${activity.name}`);
         }
@@ -106,4 +102,3 @@ async function main() {
     }
 }
 main();
-

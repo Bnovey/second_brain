@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Daily Tasks Agent (v3.0 - Global Scan)
- * 
+ *
  * 1. Runs Triage Agent first.
  * 2. Scans ALL active folders (tasks, ideas, learning, projects) for today's items.
  * 3. Shows pending carry-overs from previous days.
@@ -12,14 +12,15 @@ const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
 const { applyRepoEnv } = require('./load-repo-env');
+const { sortTasksNewestFirst } = require('./repo-markdown-helpers');
 
 applyRepoEnv(__dirname);
 
 const WIKI_DIR = path.join(__dirname, '../wiki');
-const API_KEY = process.env.NVIDIA_API_KEY || ''; 
+const API_KEY = process.env.NVIDIA_API_KEY || '';
 
 // Folders to scan for daily items
-const SCAN_FOLDERS = ['tasks', 'ideas', 'learning', 'projects', 'health'];
+const SCAN_FOLDERS = ['tasks', 'ideas', 'learning', 'projects', 'health', 'people', 'resources', 'companies', 'jobs', 'goals', 'areas'];
 
 // 1. Run Triage First
 async function runTriage() {
@@ -99,15 +100,18 @@ function scanFolders() {
         });
     });
 
+    results.today = sortTasksNewestFirst(results.today);
+    results.carryOver = sortTasksNewestFirst(results.carryOver);
+
     return results;
 }
 
 // 3. Display Dashboard
 function displayDashboard(data) {
     const todayStr = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-    
+
     console.log(`\n📅 Daily Dashboard for ${todayStr}\n`);
-    
+
     // 1. Show Carry Overs (Urgent!)
     if (data.carryOver.length > 0) {
         console.log(`⚠️  CARRY OVER (${data.carryOver.length} pending from past):\n`);
@@ -117,7 +121,7 @@ function displayDashboard(data) {
             if (!byCat[item.category]) byCat[item.category] = [];
             byCat[item.category].push(item);
         });
-        
+
         Object.entries(byCat).forEach(([cat, items]) => {
             console.log(`**${cat.toUpperCase()}**`);
             items.forEach(i => console.log(`  ${i.text} _(from ${i.date})_`));

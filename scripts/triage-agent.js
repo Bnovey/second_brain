@@ -11,12 +11,13 @@
  *    - Others → respective folders.
  *
  * Notebook mode: node triage-agent.js --notebook /abs/path/to/wiki/notes/file.md
- * — classifies the note, appends a wikilink line under wiki/{category}/, marks triaged in frontmatter.
+ * — classifies the note, prepends a wikilink line under wiki/{category}/, marks triaged in frontmatter.
  */
 
 const fs = require('fs');
 const path = require('path');
 const { applyRepoEnv } = require('./load-repo-env');
+const { prependAfterH2InString } = require('./repo-markdown-helpers');
 
 applyRepoEnv(__dirname);
 
@@ -38,7 +39,8 @@ function logTriage(msg) {
 // Built-in fallback prompt used only if agents/triage-instructions.md is
 // missing or unreadable. Keep this in sync with the markdown's HARD RULES.
 const FALLBACK_INSTRUCTIONS = `You are a Triage Agent for a Second Brain.
-Defaults: pick category from {tasks, learning, ideas, ignore} only.
+Defaults: pick category from {tasks, learning, ideas, ignore, defer} only.
+Use "defer" when you are not confident where something belongs — do not guess.
 Overrides: if an item carries [forcedCategory=X], use X exactly.
 isCompleted is true only when the text describes a finished action.
 Output JSON array only: [{"id":0,"category":"tasks","isCompleted":false,"suggestedFile":"main-tasks"}]`;
@@ -66,7 +68,10 @@ const DIRS = {
     health: path.join(__dirname, '../wiki/health'),
     people: path.join(__dirname, '../wiki/people'),
     resources: path.join(__dirname, '../wiki/resources'),
-    companies: path.join(__dirname, '../wiki/companies')
+    companies: path.join(__dirname, '../wiki/companies'),
+    jobs: path.join(__dirname, '../wiki/jobs'),
+    goals: path.join(__dirname, '../wiki/goals'),
+    areas: path.join(__dirname, '../wiki/areas'),
 };
 
 // Ensure directories exist
@@ -74,24 +79,16 @@ Object.values(DIRS).forEach(dir => {
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 });
 
-/** Log lines already processed by triage (HTML comment or legacy ` #category` suffix). */
-const TRIAGE_LOG_MARKERS = new Set([
-  ...Object.keys(DIRS),
-  'ignore',
-  'jobs',
-  'goals',
-  'areas',
-]);
-
+/** True only when triage has stamped this line (HTML comment). Trailing topic
+ * tags like `#resources` or `#jobs` are NOT triage markers — they must not
+ * skip a line or captures never reach the model. */
 function logLineAlreadyTriaged(trimmed) {
-  if (/<!--\s*#[\w-]+\s*-->\s*$/.test(trimmed)) return true;
-  const m = trimmed.match(/\s#([\w-]+)\s*$/);
-  return !!(m && TRIAGE_LOG_MARKERS.has(m[1].toLowerCase()));
+    return /<!--\s*#[\w-]+\s*-->\s*$/.test(trimmed);
 }
 
 // Categories the triage agent is allowed to pick on its own. Anything outside
 // this set must be opted into explicitly via an `@hint` token in the message.
-const DEFAULT_CATEGORIES = new Set(['tasks', 'learning', 'ideas', 'ignore']);
+const DEFAULT_CATEGORIES = new Set(['tasks', 'learning', 'ideas', 'ignore', 'defer']);
 
 // Map of `@hint` tokens (lowercased, singular or plural) to the canonical
 // category folder name. Anything here is also an allowed override category.
@@ -104,6 +101,9 @@ const CATEGORY_HINTS = {
     person: 'people', people: 'people',
     resource: 'resources', resources: 'resources', ref: 'resources',
     company: 'companies', companies: 'companies', org: 'companies',
+    job: 'jobs', jobs: 'jobs',
+    goal: 'goals', goals: 'goals',
+    area: 'areas', areas: 'areas',
 };
 
 function extractCategoryHint(content) {
@@ -169,23 +169,10 @@ function splitYamlFrontmatter(raw) {
     return { front: m[1], body: m[2] };
 }
 
-// Append a bullet line to `filePath` under a `## <today>` date section. If the
-// file already contains that exact today-header, don't add a duplicate; just
-// append the bullet at the end (or under the existing section). This stops the
-// "## Monday May 11" duplicate-header pileup we saw in main-tasks.md.
-function appendDatedBullet(filePath, todayHeader, bulletLine) {
+// Prepend a bullet under `## <date>` so newest items stay at the top of the section.
+function prependDatedBullet(filePath, todayHeader, bulletLine) {
     const existing = fs.readFileSync(filePath, 'utf8');
-    // If the file already has today's header anywhere, just append the bullet
-    // at the very end. Markdown is forgiving about a bullet after blank lines,
-    // and we get one clean section per day regardless of call order.
-    if (existing.includes(todayHeader)) {
-        const sep = existing.endsWith('\n') ? '' : '\n';
-        fs.appendFileSync(filePath, `${sep}${bulletLine}\n`);
-        return;
-    }
-    // No today-section yet — create one.
-    const sep = existing.endsWith('\n') ? '\n' : '\n\n';
-    fs.appendFileSync(filePath, `${sep}${todayHeader}\n\n${bulletLine}\n`);
+    fs.writeFileSync(filePath, prependAfterH2InString(existing, todayHeader, bulletLine));
 }
 
 function markNotebookTriaged(absPath, front, body, category) {
@@ -197,6 +184,10 @@ function markNotebookTriaged(absPath, front, body, category) {
     fs.writeFileSync(absPath, `---\n${newFront}\n---\n${body}`);
 }
 
+/** Only triage lines like `- [3:04 PM] …` or `- [15:30] …` (clock in brackets).
+ * Skips `- [Ingest] …`, `- [WEEKLY] …`, and other non-time bracket prefixes. */
+const LOG_TIMED_BULLET_RE = /^-\s*\[\s*\d{1,2}:\d{2}(?:\s*[AP]M)?\s*\]\s+.+/i;
+
 // 1. Extract "Raw" items from log.md
 function getUnprocessedItems() {
     if (!fs.existsSync(LOG_PATH)) return [];
@@ -204,14 +195,17 @@ function getUnprocessedItems() {
 
     const lines = content.split('\n');
     const unprocessed = [];
+    /** Scan newest lines first so a huge backlog does not re-triage the whole file at once. */
+    const MAX_UNPROCESSED = 40;
 
-    for (const line of lines) {
-        const trimmed = line.trim();
+    for (let i = lines.length - 1; i >= 0 && unprocessed.length < MAX_UNPROCESSED; i--) {
+        const trimmed = lines[i].trim();
 
         // Skip headers, Strava lines, or lines already marked as triaged.
         // (Do NOT skip on arbitrary `#word` inside the message — that was
         // incorrectly blocking hashtags like #ideas in the capture text.)
         if (!trimmed.startsWith('- [') || trimmed.includes('#strava')) continue;
+        if (!LOG_TIMED_BULLET_RE.test(trimmed)) continue;
         if (logLineAlreadyTriaged(trimmed)) continue;
 
         // Extract content: "- [10:00 AM] Content here" -> "Content here"
@@ -227,7 +221,7 @@ function getUnprocessedItems() {
             });
         }
     }
-    return unprocessed;
+    return unprocessed.reverse();
 }
 
 // 2. Ask AI to Categorize AND Detect Status (Natural Language)
@@ -236,7 +230,7 @@ async function analyzeAndCategorize(items) {
 
     // Each item is presented with its `forcedCategory` if the user attached an
     // `@hint`. The model is told to *use* that category as-is. Otherwise it's
-    // restricted to tasks / learning / ignore.
+    // restricted to tasks / learning / ideas / ignore / defer.
     const itemListText = items
         .map((i, idx) => {
             const forced = i.categoryHint
@@ -252,9 +246,8 @@ async function analyzeAndCategorize(items) {
     try {
         const analyzed = await callNvidia(systemPrompt, userPrompt);
 
-        // Safety net: enforce the same rule deterministically in case the
-        // model wanders. Anything outside the allowed set gets collapsed to
-        // 'tasks' (the safest default — it just becomes another to-do).
+        // Without @hint: only {tasks, learning, ideas, ignore, defer}. Anything
+        // else from the model is treated as uncertain → defer (do not guess tasks).
         return analyzed.map(a => {
             const item = items[a.id];
             const hint = item?.categoryHint || null;
@@ -265,8 +258,8 @@ async function analyzeAndCategorize(items) {
                 return { ...a, category: hint };
             }
             if (!DEFAULT_CATEGORIES.has(a.category)) {
-                console.log(`↳ guard: "${item?.content}" → tasks (model returned ${a.category} without @hint)`);
-                return { ...a, category: 'tasks', suggestedFile: 'main-tasks' };
+                console.log(`↳ guard: "${item?.content?.slice(0, 60)}" → defer (invalid category "${a.category}" without @hint)`);
+                return { ...a, category: 'defer', isCompleted: false, suggestedFile: '' };
             }
             return a;
         });
@@ -290,7 +283,7 @@ You are triaging ONE notebook capture (not a list of log bullets). Output a JSON
 
 [{"id":0,"category":"tasks","isCompleted":false,"suggestedFile":"main-tasks","excerpt":"<= 100 chars, one line, no newlines"}]
 
-Notebook notes default to {tasks, learning, ideas, ignore} like log items. Use an override category only if an explicit @token is present in the body.`;
+Notebook notes default to {tasks, learning, ideas, ignore, defer} like log items. Use "defer" when unsure. Use an override category only if an explicit @token is present in the body.`;
 
     const userPrompt = `Title: ${title}\n\nBody:\n${bodyText.slice(0, 4000)}`;
 
@@ -345,6 +338,12 @@ async function processNotebookFile(absPath) {
         return;
     }
 
+    if (item.category === 'defer') {
+        if (front != null) markNotebookTriaged(resolved, front, body, 'defer');
+        console.log('⏸ Notebook deferred (unsure) — not linked to any wiki folder.');
+        return;
+    }
+
     const targetDir = DIRS[item.category];
     if (!targetDir) {
         console.log('❌ Notebook triage: bad category', item.category);
@@ -376,7 +375,7 @@ async function processNotebookFile(absPath) {
 
     const fileContent = fs.readFileSync(filePath, 'utf8');
     if (!fileContent.includes(entryLine)) {
-        appendDatedBullet(filePath, todayHeader, bullet);
+        prependDatedBullet(filePath, todayHeader, bullet);
         console.log(`✅ Notebook linked → ${item.category}/${fileName}.md`);
     } else {
         console.log('✨ Notebook entry already in target file.');
@@ -392,19 +391,41 @@ async function moveItems(analyzed, items) {
     let changes = 0;
 
     for (const item of analyzed) {
-        if (item.category === 'ignore') continue;
+        if (item.category === 'ignore') {
+            const originalItem = items[item.id];
+            if (!originalItem) continue;
+            const taggedLine = `${originalItem.original} <!-- #ignore -->`;
+            if (!content.includes(taggedLine)) {
+                content = content.replace(originalItem.original, taggedLine);
+                changes++;
+            }
+            continue;
+        }
+
+        const originalItem = items[item.id];
+        if (!originalItem) continue;
+
+        // Uncertain — do not write to any wiki file; only stamp log so we do not
+        // re-send the same line to the model every run.
+        if (item.category === 'defer') {
+            const taggedLine = `${originalItem.original} <!-- #defer -->`;
+            if (!content.includes(taggedLine)) {
+                content = content.replace(originalItem.original, taggedLine);
+                changes++;
+            }
+            console.log(`⏸ Deferred (unsure): "${originalItem.content.slice(0, 70)}${originalItem.content.length > 70 ? '…' : ''}"`);
+            continue;
+        }
 
         const targetDir = DIRS[item.category];
         if (!targetDir) continue;
 
         // Find original item by ID or content match
         // Note: The AI returns the ID we sent (0, 1, 2...)
-        const originalItem = items[item.id];
-        if (!originalItem) continue;
 
         // Determine file name
         let fileName = item.suggestedFile || 'misc';
-        
+
         if (item.category === 'tasks') {
             if (item.isCompleted) {
                 fileName = 'completed';
@@ -417,7 +438,7 @@ async function moveItems(analyzed, items) {
         }
 
         const filePath = path.join(targetDir, `${fileName}.md`);
-        
+
         // Create file if not exists
         if (!fs.existsSync(filePath)) {
             const title = fileName.split('-').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
@@ -432,15 +453,16 @@ async function moveItems(analyzed, items) {
 
         const fileContent = fs.readFileSync(filePath, 'utf8');
         if (!fileContent.includes(originalItem.content)) {
-            appendDatedBullet(filePath, todayHeader, bullet);
+            prependDatedBullet(filePath, todayHeader, bullet);
         }
 
         // Mark as processed in log.md — keep the human-visible line unchanged
         // and append an HTML comment so Obsidian still shows the full capture.
-        // (Legacy lines used ` #category` at end; logLineAlreadyTriaged accepts both.)
+        // (Legacy lines may still end with ` #category` from older triage; only
+        // `<!-- #category -->` is used to detect already-triaged lines now.)
         const taggedLine = `${originalItem.original} <!-- #${item.category} -->`;
         content = content.replace(originalItem.original, taggedLine);
-        
+
         changes++;
         const statusText = item.isCompleted ? '(Done!)' : '';
         console.log(`✅ Moved "${originalItem.content}" → ${item.category}/${fileName}.md ${statusText}`);

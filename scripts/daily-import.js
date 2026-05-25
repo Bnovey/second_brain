@@ -1,17 +1,30 @@
 #!/usr/bin/env node
 /**
- * Simple Daily Import: Telegram -> log.md
- * 
+ * Telegram → log.md import (poll getUpdates).
+ *
  * 1. Fetches messages from your Telegram bot.
  * 2. Appends them to wiki/log.md grouped by date.
  * 3. Marks messages as "read" (offset) so they aren't imported twice.
+ * 4. Runs triage on every exit from the poll (including "no new messages"), so hourly
+ *    launchd jobs keep the log filed even on quiet days.
  */
 
 const fs = require('fs');
 const path = require('path');
+const { execSync } = require('child_process');
 const { applyRepoEnv } = require('./load-repo-env');
+const { prependAfterH2InString } = require('./repo-markdown-helpers');
 
 applyRepoEnv(__dirname);
+
+function runTriage() {
+    console.log('\n🧠 Running triage...');
+    try {
+        execSync(`"${process.execPath}" "${path.join(__dirname, 'triage-agent.js')}"`, { stdio: 'inherit' });
+    } catch (e) {
+        console.log('⚠️ Triage failed:', e.message);
+    }
+}
 
 // Config
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
@@ -46,13 +59,13 @@ async function main() {
     console.log("📥 Fetching messages since offset", offset);
 
     const url = `https://api.telegram.org/bot${BOT_TOKEN}/getUpdates?offset=${offset}&timeout=10`;
-    
+
     try {
         const res = await fetch(url);
         const data = await res.json();
-        
+
         if (!data.result || data.result.length === 0) {
-            console.log("✨ No new messages.");
+            console.log('✨ No new messages.');
             return;
         }
 
@@ -63,53 +76,49 @@ async function main() {
         // Group messages by date string (YYYY-MM-DD)
         const messagesByDate = {};
 
-        data.result.forEach(update => {
+        data.result.forEach((update) => {
             const msg = update.message;
             if (!msg || !msg.text || msg.text.startsWith('/')) return;
 
             // Security check
             if (msg.chat.id.toString() !== CHAT_ID) return;
 
-            const dateStr = new Date(msg.date * 1000).toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+            const dateStr = new Date(msg.date * 1000).toLocaleDateString('en-US', {
+                weekday: 'long',
+                year: 'numeric',
+                month: 'long',
+                day: 'numeric',
+            });
             const timeStr = new Date(msg.date * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-            
+
             if (!messagesByDate[dateStr]) messagesByDate[dateStr] = [];
             messagesByDate[dateStr].push(`- [${timeStr}] ${msg.text}`);
-            
+
             if (update.update_id >= newOffset) newOffset = update.update_id + 1;
             importCount++;
         });
 
         if (importCount === 0) {
-            console.log("✨ No valid messages to import.");
+            console.log('✨ No valid messages to import.');
             saveOffset(newOffset); // Acknowledge even if no valid messages
             return;
         }
 
-        // Append to log
+        // Prepend under each day section (newest Telegram lines at top of section).
         Object.entries(messagesByDate).forEach(([dateHeader, lines]) => {
             const sectionHeader = `## ${dateHeader}`;
-            if (!logContent.includes(sectionHeader)) {
-                logContent += `\n${sectionHeader}\n\n`;
-            }
-            logContent += lines.join('\n') + '\n';
+            const batch = lines.slice().reverse().join('\n');
+            logContent = prependAfterH2InString(logContent, sectionHeader, batch);
         });
 
         saveLog(logContent);
         saveOffset(newOffset);
         console.log(`✅ Imported ${importCount} messages to log.md`);
-
-        // Auto-triage so items are ready before you run `today`
-        console.log("\n🧠 Running triage...");
-        const { execSync } = require('child_process');
-        try {
-            execSync(`"${process.execPath}" "${path.join(__dirname, 'triage-agent.js')}"`, { stdio: 'inherit' });
-        } catch (e) {
-            console.log("⚠️ Triage failed:", e.message);
-        }
-
     } catch (err) {
-        console.error("❌ Error:", err.message);
+        console.error('❌ Error:', err.message);
+    } finally {
+        // Run on every poll (including "no new messages") so triage stays in sync with hourly launchd jobs.
+        runTriage();
     }
 }
 

@@ -4,6 +4,7 @@ const path = require('path');
 const readline = require('readline');
 const { execSync, spawn } = require('child_process');
 const { loadRepoEnv } = require('./load-repo-env');
+const { prependAfterH2InString, insertNewWeekdayDateSection, sortTasksNewestFirst } = require('./repo-markdown-helpers');
 
 const WIKI_DIR = path.join(__dirname, '../wiki');
 const LOG_PATH = path.join(WIKI_DIR, 'log.md');
@@ -81,6 +82,22 @@ function showCursor() {
   process.stdout.write('\x1b[?25h');
 }
 
+/**
+ * After printing a box of exactly `lineCount` lines (each newline-terminated), the
+ * cursor sits on the following row. Move up to the first box row, erase each
+ * row (EL), return to the first row — then the caller can redraw the box.
+ * Used instead of DEC save/restore, which misbehaves in some integrated terminals.
+ */
+function moveUpClearAndRewind(lineCount) {
+  if (lineCount < 1) return;
+  process.stdout.write(`\x1b[${lineCount}A`);
+  for (let i = 0; i < lineCount; i++) {
+    process.stdout.write('\x1b[2K');
+    if (i < lineCount - 1) process.stdout.write('\x1b[1B');
+  }
+  if (lineCount > 1) process.stdout.write(`\x1b[${lineCount - 1}A`);
+}
+
 // ── Custom styled select / input (replaces prompts library) ──────────────────
 readline.emitKeypressEvents(process.stdin);
 
@@ -90,7 +107,8 @@ async function select(message, choices) {
     let drawn = false;
 
     const render = () => {
-      if (drawn) process.stdout.write(`\x1b[${choices.length + 2}A`);
+      const lineCount = choices.length + 2;
+      if (drawn) moveUpClearAndRewind(lineCount);
       drawn = true;
 
       const L = uiLeftPad();
@@ -142,7 +160,8 @@ async function multiSelect(message, choices, hint = 'Space to toggle · a = togg
     let drawn = false;
 
     const render = () => {
-      if (drawn) process.stdout.write(`\x1b[${choices.length + 4}A`);
+      const lineCount = choices.length + 4;
+      if (drawn) moveUpClearAndRewind(lineCount);
       drawn = true;
 
       const L = uiLeftPad();
@@ -472,23 +491,137 @@ function printDashboardStatusBar(tasks, dailyTopic) {
   }
 }
 
-function printTasks(tasks, title) {
+/** Truncate plain text to visual width (emoji = 2 cols), append … if cut. */
+function truncatePlainToVw(plain, maxVw) {
+  if (maxVw < 4) return '…';
+  let out = '';
+  let w = 0;
+  for (const ch of plain) {
+    const cw = ch.codePointAt(0) > 0x2e7f ? 2 : 1;
+    if (w + cw > maxVw - 1) return `${out}…`;
+    out += ch;
+    w += cw;
+  }
+  return out;
+}
+
+/** How many lines the framed `select()` box uses (top border + choices + bottom border). */
+function selectWidgetLineCount(choiceCount) {
+  return choiceCount + 2;
+}
+
+/** Task *rows* (not section bars) that fit above the Actions menu for current terminal height. */
+function computeAvailTaskContentLines(choiceCount, showCompleted) {
+  const r = process.stdout.rows || 24;
+  const topChrome = 4; // status + spacing
+  const bars = 2 + (showCompleted ? 1 : 0);
+  const selectH = selectWidgetLineCount(choiceCount);
+  return Math.max(4, r - topChrome - selectH - bars);
+}
+
+function allocateTwo(avail, lenA, lenB) {
+  if (avail < 1) return [0, 0];
+  if (lenA === 0 && lenB === 0) return [0, 0];
+  if (lenA === 0) return [0, Math.min(lenB, avail)];
+  if (lenB === 0) return [Math.min(lenA, avail), 0];
+  let a = Math.min(lenA, Math.floor(avail / 2));
+  let b = Math.min(lenB, avail - a);
+  let rem = avail - a - b;
+  while (rem > 0) {
+    if (a < lenA) {
+      a++;
+      rem--;
+      continue;
+    }
+    if (b < lenB) {
+      b++;
+      rem--;
+      continue;
+    }
+    break;
+  }
+  return [a, b];
+}
+
+function allocateThree(avail, la, lb, lc) {
+  if (avail < 1) return [0, 0, 0];
+  const tot = la + lb + lc;
+  if (tot === 0) return [0, 0, 0];
+  let a = Math.min(la, Math.floor((avail * la) / tot));
+  let b = Math.min(lb, Math.floor((avail * lb) / tot));
+  let c = Math.min(lc, avail - a - b);
+  let rem = avail - a - b - c;
+  const cap = [la, lb, lc];
+  const arr = [a, b, c];
+  let guard = 0;
+  while (rem > 0 && guard < avail * 4) {
+    let progressed = false;
+    for (let j = 0; j < 3; j++) {
+      if (rem <= 0) break;
+      if (arr[j] < cap[j]) {
+        arr[j]++;
+        rem--;
+        progressed = true;
+      }
+    }
+    if (!progressed) break;
+    guard++;
+  }
+  return arr;
+}
+
+/** Section bar + tasks (one row each, truncated); overflow line if capped. */
+function printTaskSectionBlock(tasks, title, maxLines) {
   const L = uiLeftPad();
+  const indent = `${' '.repeat(L + 2)}`;
+  const n = tasks.length;
   const right = `${BG}${' '.repeat(uiRightPad(L, W))}${BG}${c.white}\n`;
-  const label = ` ${c.bright}${c.yellow}${title}${c.border} `;
-  const filler = '─'.repeat(Math.max(0, W - title.length - 4));
+  const t = title.trim();
+  const label = ` ${c.bright}${c.yellow}${t}${c.border} `;
+  const filler = '─'.repeat(Math.max(0, W - t.length - 4));
   const bar = `${c.border}├${label}${filler}┤`;
   process.stdout.write(`${BG}${c.white}${' '.repeat(L)}${bar}${right}`);
 
-  const indent = `${' '.repeat(L + 2)}`;
-  if (tasks.length === 0) {
+  if (n === 0) {
     console.log(`${indent}${c.dim}(none)`);
     return;
   }
-  tasks.forEach((task, idx) => {
-    const num = String(idx + 1).padStart(2, ' ');
-    console.log(`${indent}${c.dim}${num}.${c.reset} ${formatTaskForDisplay(task)}`);
-  });
+  if (maxLines <= 0) {
+    console.log(`${indent}${c.dim}(${n} task${n === 1 ? '' : 's'} — enlarge terminal height to preview)${c.reset}`);
+    return;
+  }
+
+  const contentMaxVw = Math.max(24, cols() - L - 2 - 4 - 2);
+  let shown = 0;
+  for (let i = 0; i < n && shown < maxLines; i++) {
+    const num = String(i + 1).padStart(2, ' ');
+    const plain = stripAnsi(formatTaskForDisplay(tasks[i]));
+    const truncated = truncatePlainToVw(plain, contentMaxVw);
+    console.log(`${indent}${c.dim}${num}.${c.reset} ${truncated}`);
+    shown++;
+  }
+  if (n > shown) {
+    console.log(`${indent}${c.dim}… ${n - shown} more — taller terminal or Open task${c.reset}`);
+  }
+}
+
+function printTodayDashboardTasks(tasks, showCompleted, actionChoiceCount) {
+  const avail = computeAvailTaskContentLines(actionChoiceCount, showCompleted);
+  const la = tasks.today.length;
+  const lb = tasks.carryOver.length;
+  const lc = tasks.completed.length;
+  const todayTitle = ` TODAY — ${getTodayStr()} `;
+
+  if (!showCompleted) {
+    const [sa, sb] = allocateTwo(avail, la, lb);
+    printTaskSectionBlock(tasks.today, todayTitle, sa);
+    printTaskSectionBlock(tasks.carryOver, ' CARRY OVER ', sb);
+  } else {
+    const [sa, sb, sc] = allocateThree(avail, la, lb, lc);
+    printTaskSectionBlock(tasks.today, todayTitle, sa);
+    printTaskSectionBlock(tasks.carryOver, ' CARRY OVER ', sb);
+    printTaskSectionBlock(tasks.completed, ' COMPLETED ', sc);
+  }
 }
 
 
@@ -531,7 +664,7 @@ function scanTasks() {
   const TASK_DATE_RE = /^-\s*\[\s\]\s*\[(\d{1,2}\/\d{1,2}\/\d{4})\]/;
 
   const results = { today: [], carryOver: [], completed: [] };
-  ['tasks', 'ideas', 'learning', 'projects', 'health'].forEach(folder => {
+  ['tasks', 'ideas', 'learning', 'projects', 'health', 'people', 'resources', 'companies', 'jobs', 'goals', 'areas'].forEach(folder => {
     const folderPath = path.join(WIKI_DIR, folder);
     if (!fs.existsSync(folderPath)) return;
     fs.readdirSync(folderPath).filter(f => f.endsWith('.md')).forEach(file => {
@@ -570,6 +703,9 @@ function scanTasks() {
       }
     });
   });
+  results.today = sortTasksNewestFirst(results.today);
+  results.carryOver = sortTasksNewestFirst(results.carryOver);
+  results.completed = sortTasksNewestFirst(results.completed);
   return results;
 }
 
@@ -598,7 +734,9 @@ function dedupAdjacentDateHeaders(lines) {
 
 // Move every `- [x]` line that's NOT under today's date header out of
 // tasks/main-tasks.md into tasks/completed.md, preserving its original date
-// section. Today's checked tasks stay visible until tomorrow.
+// section. Today's checked tasks stay visible until the next calendar day; the
+// next time you open this dashboard, those `- [x]` lines move to completed.md
+// so main-tasks does not grow with finished work forever.
 function archiveCompletedTasks() {
   const todayStr = getTodayStr();
   const mainPath = path.join(WIKI_DIR, 'tasks', 'main-tasks.md');
@@ -644,8 +782,8 @@ function archiveCompletedTasks() {
       `# Completed\n\n_Archive of completed tasks. Items move here automatically once they're no longer dated today._\n`;
   }
 
-  // For each date bucket, ensure the section exists, then append items at the
-  // end of that section (or at the end of the file for a brand-new section).
+  // For each date bucket, ensure the section exists, then prepend items under
+  // that header (newest at top of the section).
   for (const [header, items] of byDate) {
     const sectionHeader = `## ${header}`;
 
@@ -655,18 +793,18 @@ function archiveCompletedTasks() {
 
     const startIdx = archiveContent.indexOf(sectionHeader);
     if (startIdx === -1) {
-      // New section appended at end.
-      const sep = archiveContent.endsWith('\n') ? '\n' : '\n\n';
-      archiveContent += `${sep}${sectionHeader}\n\n${fresh.join('\n')}\n`;
+      archiveContent = insertNewWeekdayDateSection(archiveContent, sectionHeader, fresh.join('\n'));
     } else {
-      // Existing section: find its end (next `## ` or EOF), splice items in
-      // right before that boundary.
+      // Existing section: prepend under the header (newest archived lines first).
       const restStart = startIdx + sectionHeader.length;
       let endIdx = archiveContent.indexOf('\n## ', restStart);
       if (endIdx === -1) endIdx = archiveContent.length;
-      const before = archiveContent.slice(0, endIdx).replace(/\n+$/, '');
-      const after = archiveContent.slice(endIdx);
-      archiveContent = `${before}\n${fresh.join('\n')}\n${after}`;
+      let pos = restStart;
+      while (pos < archiveContent.length && archiveContent[pos] === '\n') pos++;
+      const before = archiveContent.slice(0, pos);
+      const rest = archiveContent.slice(pos, endIdx);
+      const tail = archiveContent.slice(endIdx);
+      archiveContent = `${before}${fresh.join('\n')}\n${rest}${tail}`;
     }
     total += 0; // (already counted above)
   }
@@ -682,7 +820,7 @@ function archiveCompletedTasks() {
 function carryOverTasks() {
   const todayStr = getTodayStr();
   let totalMoved = 0;
-  ['tasks', 'ideas', 'learning', 'projects', 'health'].forEach(folder => {
+  ['tasks', 'ideas', 'learning', 'projects', 'health', 'people', 'resources', 'companies', 'jobs', 'goals', 'areas'].forEach(folder => {
     const folderPath = path.join(WIKI_DIR, folder);
     if (!fs.existsSync(folderPath)) return;
     fs.readdirSync(folderPath).filter(f => f.endsWith('.md')).forEach(file => {
@@ -714,9 +852,21 @@ function carryOverTasks() {
       }
 
       const todayHeader = `## ${todayStr}`;
-      if (!keepLines.some(l => l.trim() === todayHeader)) keepLines.push('', todayHeader, '');
+      if (!keepLines.some(l => l.trim() === todayHeader)) {
+        let insertH = -1;
+        for (let i = 0; i < keepLines.length; i++) {
+          if (!keepLines[i].startsWith('## ')) continue;
+          const h = keepLines[i].slice(3).trim();
+          if (DATE_HEADER_RE.test(h)) {
+            insertH = i;
+            break;
+          }
+        }
+        if (insertH === -1) keepLines.push('', todayHeader, '');
+        else keepLines.splice(insertH, 0, '', todayHeader, '');
+      }
       const at = keepLines.findIndex(l => l.trim() === todayHeader) + 1;
-      keepLines.splice(at, 0, ...toCarry);
+      keepLines.splice(at, 0, ...[...toCarry].reverse());
 
       // Final dedup in case the splice put two today-headers next to each
       // other.
@@ -842,10 +992,9 @@ function sendMessageToLog(message) {
   let content = fs.existsSync(LOG_PATH) ? fs.readFileSync(LOG_PATH, 'utf8')
   : `---\ntitle: "Log"\ntags: [meta, log]\ncreated: 2026-05-10\n---\n\n# Daily Log\n\n`;
   const sectionHeader = `## ${todayStr}`;
-  if (!content.includes(sectionHeader)) content += `\n${sectionHeader}\n\n`;
   const entry = `- [${timeStr}] ${message}`;
   if (!content.includes(entry)) {
-    content += `${entry}\n`;
+    content = prependAfterH2InString(content, sectionHeader, entry);
     fs.writeFileSync(LOG_PATH, content);
     console.log(`${c.green}✓ Saved!`);
     runTriageInBackground();
@@ -858,13 +1007,22 @@ function initNotebookDir() {
   }
 }
 
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+/** Local timestamp for filenames: YYYY-MM-DD-HH-MM-SS (no ISO `T`). */
+function localTimestampForFilename(d = new Date()) {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}-${pad2(d.getHours())}-${pad2(d.getMinutes())}-${pad2(d.getSeconds())}`;
+}
+
 function createNoteFile(title, content) {
   initNotebookDir();
   const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-  const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, -5);
+  const timestamp = localTimestampForFilename();
   const filename = `${timestamp}-${slug}.md`;
   const filePath = path.join(NOTEBOOK_DIR, filename);
-  
+
   const noteContent = `---
 title: "${title}"
 tags: [note, notebook]
@@ -874,7 +1032,7 @@ created: ${new Date().toISOString().split('T')[0]}
 ${content}
 
 `;
-  
+
   fs.writeFileSync(filePath, noteContent);
   runNotebookTriageInBackground(filePath);
   return filePath;
@@ -943,7 +1101,7 @@ function addDetailedNoteToTask(task, noteText) {
   const taskRel = relWikiPath(task.file);
   const taskBody = stripTaskMetadata(task.text) || 'task-note';
   const slugBase = taskBody.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'task-note';
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, -5);
+  const stamp = localTimestampForFilename();
   const filename = `${stamp}-${slugBase}.md`;
   const noteSlug = filename.replace(/\.md$/, '');
   const filePath = path.join(NOTEBOOK_DIR, filename);
@@ -981,7 +1139,7 @@ function addToNotebook(text, title = 'Quick Note') {
   initNotebookDir();
   const timestamp = new Date().toLocaleString();
   const content = `## Note\n\n**Created:** ${timestamp}\n\n${text}`;
-  
+
   const filePath = createNoteFile(title, content);
   console.log(`${c.green}✓ Note saved!`);
   return filePath;
@@ -1007,12 +1165,12 @@ function bumpNoteUpdatedInFrontmatter(absPath) {
 function listNotes() {
   initNotebookDir();
   if (!fs.existsSync(NOTEBOOK_DIR)) return [];
-  
+
   const files = fs.readdirSync(NOTEBOOK_DIR)
     .filter(f => f.endsWith('.md'))
     .sort()
     .reverse();
-  
+
   return files.map(file => {
     const filePath = path.join(NOTEBOOK_DIR, file);
     const content = fs.readFileSync(filePath, 'utf8');
@@ -1022,7 +1180,7 @@ function listNotes() {
       file: filePath,
       title: titleMatch ? titleMatch[1] : file,
       tags: tagsMatch ? tagsMatch[1] : '',
-      created: file.slice(0, 19)
+      created: file.slice(0, 19).replace('T', ' ')
     };
   });
 }
@@ -1208,7 +1366,7 @@ async function viewNoteScreen(notePath) {
   process.stdout.write('\x1b[?1049h');
 }
 
-function viewNotebook() {
+function viewNotebook(maxList = 5) {
   initNotebookDir();
   const notes = listNotes();
 
@@ -1228,15 +1386,15 @@ function viewNotebook() {
     const pad = Math.max(0, W - vw(emptyMsg) - 2);
     process.stdout.write(`${left}${c.border}│${c.dim}${emptyMsg}${' '.repeat(pad)}${c.border}│${right}`);
   } else {
-    const maxList = 25;
-    notes.slice(0, maxList).forEach((note, idx) => {
+    const limit = Math.max(1, Math.min(20, maxList));
+    notes.slice(0, limit).forEach((note, idx) => {
       const num = `${c.dim}${String(idx + 1).padStart(2, ' ')}.${c.white}`;
       const inner = ` ${num} ${note.title}`;
       const pad = Math.max(0, W - vw(inner) - 2);
       process.stdout.write(`${left}${c.border}│${c.white}${inner}${' '.repeat(pad)}${c.border}│${right}`);
     });
-    if (notes.length > maxList) {
-      const more = `  … +${notes.length - maxList} more`;
+    if (notes.length > limit) {
+      const more = `  … +${notes.length - limit} more`;
       const pad = Math.max(0, W - vw(more) - 2);
       process.stdout.write(`${left}${c.border}│${c.dim}${more}${' '.repeat(pad)}${c.border}│${right}`);
     }
@@ -1247,19 +1405,29 @@ function viewNotebook() {
 
 async function notebookScreen() {
   initNotebookDir();
-  
+  let listLimit = 5;
+
   while (true) {
-    viewNotebook();
-    
+    viewNotebook(listLimit);
+
     const action = await select('Actions', [
       { title: 'Add note', value: 'add' },
       { title: 'View note', value: 'view' },
       { title: 'Edit note', value: 'edit' },
+      {
+        title: listLimit >= 20 ? 'Show fewer notes (5)' : `Show more notes (${Math.min(20, listLimit + 5)})`,
+        value: 'toggle-more',
+      },
       { title: 'Attach note to task', value: 'attach' },
       { title: 'Back to menu', value: 'back' },
     ]);
-    
+
     if (action === 'back' || action === null) return;
+
+    if (action === 'toggle-more') {
+      listLimit = listLimit >= 20 ? 5 : Math.min(20, listLimit + 5);
+      continue;
+    }
 
     if (action === 'view' || action === 'edit') {
       const notes = listNotes();
@@ -1280,12 +1448,12 @@ async function notebookScreen() {
       }
       continue;
     }
-    
+
     if (action === 'add') {
       clearScreen();
       const title = await input('Note title');
       if (!title) continue;
-      
+
       clearScreen();
       const note = await inputMultiline('Add your note below. Use Enter or Tab to start a new line.');
       if (note !== null && note.trim() !== '') {
@@ -1349,12 +1517,12 @@ function getDailyTopic() {
       description: 'Run: node scripts/generate-daily-learning.js'
     };
   }
-  
+
   try {
     const content = fs.readFileSync(DAILY_LEARNING_FILE, 'utf8');
     const topicMatch = content.match(/## Today's Topic: (.*)/);
     const descMatch = content.match(/### Today's Topic: .*?\n\n([\s\S]*?)(?:\n\n\*\*Source|\*\*Related|$)/);
-    
+
     return {
       topic: topicMatch ? topicMatch[1] : 'No topic found',
       description: descMatch ? descMatch[1].trim().split('\n')[0].slice(0, 80) : ''
@@ -1470,27 +1638,40 @@ async function todayDashboard() {
     await new Promise(r => setTimeout(r, 900));
   }
 
+  /** When false, completed tasks are not listed (toggle from Actions). */
+  let showCompleted = false;
+
   while (true) {
     const tasks = scanTasks();
     const allTasks = [...tasks.today, ...tasks.carryOver];
 
-    clearScreen();
-    printDashboardStatusBar(tasks, getDailyTopic());
-    console.log('');
-    printTasks(tasks.today, ` TODAY — ${getTodayStr()} `);
-    printTasks(tasks.carryOver, ' CARRY OVER ');
-    if (tasks.completed.length > 0) printTasks(tasks.completed, ' COMPLETED ');
-    if (allTasks.length === 0) console.log(`${' '.repeat(uiLeftPad() + 2)}${c.dim}No tasks for today!`);
-
-    const action = await select('Actions', [
+    const mainActions = [
+      {
+        title: showCompleted ? 'Hide completed tasks' : `Show completed (${tasks.completed.length})`,
+        value: 'toggle-completed',
+      },
       { title: 'Open task (view notes / edit)', value: 'open' },
       { title: 'Mark task complete', value: 'mark' },
       { title: 'Send message to log', value: 'message' },
       { title: 'Refresh', value: 'refresh' },
       { title: 'Back to menu', value: 'back' },
-    ]);
+    ];
+
+    clearScreen();
+    printDashboardStatusBar(tasks, getDailyTopic());
+    console.log('');
+    printTodayDashboardTasks(tasks, showCompleted, mainActions.length);
+    if (allTasks.length === 0) {
+      console.log(`${' '.repeat(uiLeftPad() + 2)}${c.dim}No open tasks for today / carry over.`);
+    }
+
+    const action = await select('Actions', mainActions);
 
     if (action === 'back' || action === null) return;
+    if (action === 'toggle-completed') {
+      showCompleted = !showCompleted;
+      continue;
+    }
 
     if (action === 'open' && allTasks.length > 0) {
       const pick = await select(
@@ -1625,7 +1806,7 @@ async function startup() {
     process.stdout.write(`${left}${c.border}│ ${line}${' '.repeat(pad)} ${c.border}│${right}`);
   });
   process.stdout.write(`${left}${c.border}└${border}┘${right}`);
-  
+
   // Fetch any new Telegram messages and process them
   const { execSync } = require('child_process');
   try {
@@ -1633,7 +1814,7 @@ async function startup() {
   } catch (e) {
     // Ignore errors - import might fail if no new messages
   }
-  
+
   mainMenu();
 }
 
